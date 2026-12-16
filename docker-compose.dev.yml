@@ -1,0 +1,169 @@
+services:
+  mtls-init:
+    build:
+      context: .
+      target: backend
+    image: epsgen:local
+    user: "0:0"
+    entrypoint: /bin/sh
+    command: /workspace/deploy/dev-mtls.sh
+    volumes:
+      - .:/workspace:ro
+      - ./.local/mtls:/etc/epsgen/mtls
+
+  postgres:
+    image: postgres:16-alpine
+    container_name: epsgen-postgres
+    environment:
+      POSTGRES_DB: epsgen
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d epsgen -h 127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  epsgen-generator:
+    build:
+      context: .
+      target: generator
+    image: epsgen-generator:local
+    container_name: epsgen-generator
+    cap_add:
+      - NET_RAW
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      EPSGEN_GENERATOR_CONSOLE_URL: https://epsgen:8443
+      EPSGEN_DIAGNOSTICS_BIND: 127.0.0.1:6060
+      EPSGEN_GENERATOR_DEBUG: "true"
+      EPSGEN_GENERATOR_TLS_CA_FILE: /etc/epsgen/mtls/ca.crt
+      EPSGEN_GENERATOR_TLS_CERT_FILE: /etc/epsgen/mtls/generator.crt
+      EPSGEN_GENERATOR_TLS_KEY_FILE: /etc/epsgen/mtls/generator.key
+    volumes:
+      - ./.local/mtls:/etc/epsgen/mtls:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:6060/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    depends_on:
+      mtls-init:
+        condition: service_completed_successfully
+
+  epsgen-script-runner:
+    build:
+      context: .
+      target: script-runner
+    image: epsgen-script-runner:local
+    container_name: epsgen-script-runner
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ./.local/mtls:/etc/epsgen/mtls:ro
+    environment:
+      EPSGEN_SCRIPT_RUNNER_CONSOLE_URL: https://epsgen:8443
+      EPSGEN_DIAGNOSTICS_BIND: 127.0.0.1:6060
+      EPSGEN_SCRIPT_RUNNER_TLS_CA_FILE: /etc/epsgen/mtls/ca.crt
+      EPSGEN_SCRIPT_RUNNER_TLS_CERT_FILE: /etc/epsgen/mtls/script-runner.crt
+      EPSGEN_SCRIPT_RUNNER_TLS_KEY_FILE: /etc/epsgen/mtls/script-runner.key
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:6060/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+    depends_on:
+      mtls-init:
+        condition: service_completed_successfully
+
+
+  epsgen:
+    build:
+      context: .
+      target: backend
+    image: epsgen:local
+    container_name: epsgen
+    user: "0:0"
+    ports:
+      - "8080:8080"
+      - "8443:8443"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - .:/workspace:ro
+      - epsgen-state:/var/lib/epsgen
+      - ${EPSGEN_TLS_DIR:-./.local/certs}:/etc/epsgen/certs:ro
+      - ./.local/mtls:/etc/epsgen/mtls:ro
+    environment:
+      EPSGEN_DATABASE_URL: postgres://postgres:postgres@postgres:5432/epsgen?sslmode=disable
+      EPSGEN_SECRET_KEY: ${EPSGEN_SECRET_KEY:-0000000000000000000000000000000000000000000000000000000000000000}
+      EPSGEN_CHAT_ATTACHMENTS_DIR: ${EPSGEN_CHAT_ATTACHMENTS_DIR:-}
+      EPSGEN_BIND: 0.0.0.0:8080
+      EPSGEN_TLS_CERT_FILE: ${EPSGEN_TLS_CERT_FILE:-/etc/epsgen/certs/epsgen.crt}
+      EPSGEN_TLS_KEY_FILE: ${EPSGEN_TLS_KEY_FILE:-/etc/epsgen/certs/epsgen.key}
+      EPSGEN_HOME: /workspace
+      EPSGEN_AGENT_BIND: 0.0.0.0:8443
+      EPSGEN_AGENT_ADDRESSES: ${EPSGEN_AGENT_ADDRESSES:-}
+      EPSGEN_AGENT_PUBLIC_URL: ${EPSGEN_AGENT_PUBLIC_URL:-}
+      EPSGEN_MTLS_CA_FILE: /etc/epsgen/mtls/ca.crt
+      EPSGEN_MTLS_CA_KEY_FILE: /etc/epsgen/mtls/ca.key
+      EPSGEN_MTLS_GENERATOR_CERT_FILE: /etc/epsgen/mtls/generator.crt
+      EPSGEN_MTLS_SCRIPT_RUNNER_CERT_FILE: /etc/epsgen/mtls/script-runner.crt
+    depends_on:
+      postgres:
+        condition: service_healthy
+      epsgen-generator:
+        condition: service_healthy
+      epsgen-script-runner:
+        condition: service_started
+      mtls-init:
+        condition: service_completed_successfully
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.installer
+    image: frontend:local
+    container_name: epsgen-frontend
+    ports:
+      - "${EPSGEN_FRONTEND_BIND:-0.0.0.0:5173}:80"
+    environment:
+      EPSGEN_TLS_CERT_FILE: ${EPSGEN_TLS_CERT_FILE:-/etc/epsgen/certs/epsgen.crt}
+      EPSGEN_TLS_KEY_FILE: ${EPSGEN_TLS_KEY_FILE:-/etc/epsgen/certs/epsgen.key}
+    volumes:
+      - ${EPSGEN_TLS_DIR:-./.local/certs}:/etc/epsgen/certs:ro
+    depends_on:
+      - epsgen
+
+  frontend-dev:
+    profiles:
+      - dev
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    image: frontend-dev:local
+    ports:
+      - "${EPSGEN_FRONTEND_DEV_BIND:-0.0.0.0:5173}:5173"
+    volumes:
+      - ./frontend:/app
+      - frontend-node-modules:/app/node_modules
+    environment:
+      # Vite runs inside the compose network and proxies /api, /healthz, /swagger
+      # to the backend, which serves HTTPS with a self-signed cert.
+      FRONTEND_API_PROXY_TARGET: https://epsgen:8080
+    depends_on:
+      - epsgen
+
+volumes:
+  postgres-data:
+  epsgen-state:
+  frontend-node-modules:

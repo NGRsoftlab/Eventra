@@ -1,0 +1,135 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: epsgen-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-epsgen}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+    ports:
+      - "${POSTGRES_BIND:-127.0.0.1:5432}:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./deploy/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d epsgen -h 127.0.0.1"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  epsgen-generator:
+    build:
+      context: .
+      target: generator
+    image: epsgen-generator:local
+    container_name: epsgen-generator
+    restart: unless-stopped
+    cap_add:
+      - NET_RAW
+    environment:
+      EPSGEN_GENERATOR_CONSOLE_URL: https://epsgen:8443
+      EPSGEN_DIAGNOSTICS_BIND: 127.0.0.1:6060
+      EPSGEN_GENERATOR_TLS_CA_FILE: /etc/epsgen/mtls/ca.crt
+      EPSGEN_GENERATOR_TLS_CERT_FILE: /etc/epsgen/mtls/generator.crt
+      EPSGEN_GENERATOR_TLS_KEY_FILE: /etc/epsgen/mtls/generator.key
+    volumes:
+      - ${EPSGEN_MTLS_CA_FILE:-/etc/epsgen/mtls/ca.crt}:/etc/epsgen/mtls/ca.crt:ro
+      - ${EPSGEN_MTLS_GENERATOR_CERT_FILE:-/etc/epsgen/mtls/generator.crt}:/etc/epsgen/mtls/generator.crt:ro
+      - ${EPSGEN_MTLS_GENERATOR_KEY_FILE:-/etc/epsgen/mtls/generator.key}:/etc/epsgen/mtls/generator.key:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:6060/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  epsgen-script-runner:
+    build:
+      context: .
+      target: script-runner
+    image: epsgen-script-runner:local
+    container_name: epsgen-script-runner
+    restart: unless-stopped
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - ${EPSGEN_MTLS_CA_FILE:-/etc/epsgen/mtls/ca.crt}:/etc/epsgen/mtls/ca.crt:ro
+      - ${EPSGEN_MTLS_SCRIPT_RUNNER_CERT_FILE:-/etc/epsgen/mtls/script-runner.crt}:/etc/epsgen/mtls/script-runner.crt:ro
+      - ${EPSGEN_MTLS_SCRIPT_RUNNER_KEY_FILE:-/etc/epsgen/mtls/script-runner.key}:/etc/epsgen/mtls/script-runner.key:ro
+    environment:
+      EPSGEN_SCRIPT_RUNNER_CONSOLE_URL: https://epsgen:8443
+      EPSGEN_DIAGNOSTICS_BIND: 127.0.0.1:6060
+      EPSGEN_SCRIPT_RUNNER_TLS_CA_FILE: /etc/epsgen/mtls/ca.crt
+      EPSGEN_SCRIPT_RUNNER_TLS_CERT_FILE: /etc/epsgen/mtls/script-runner.crt
+      EPSGEN_SCRIPT_RUNNER_TLS_KEY_FILE: /etc/epsgen/mtls/script-runner.key
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:6060/healthz"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 5s
+
+  epsgen:
+    build:
+      context: .
+      target: backend
+    image: epsgen:local
+    container_name: epsgen
+    restart: unless-stopped
+    user: "0:0"
+    ports:
+      - "${EPSGEN_BIND:-127.0.0.1:8080}:8080"
+      - "${EPSGEN_AGENT_PUBLISH:-0.0.0.0:8443}:8443"
+    volumes:
+      - .:/opt/epsgen:ro
+      - epsgen-state:/var/lib/epsgen
+      - ${EPSGEN_TLS_DIR:-/etc/epsgen/certs}:/etc/epsgen/certs:ro
+      - ${EPSGEN_MTLS_CA_FILE:-/etc/epsgen/mtls/ca.crt}:/etc/epsgen/mtls/ca.crt:ro
+      - ${EPSGEN_MTLS_CA_KEY_FILE:-/etc/epsgen/mtls/ca.key}:/etc/epsgen/mtls/ca.key:ro
+      - ${EPSGEN_MTLS_GENERATOR_CERT_FILE:-/etc/epsgen/mtls/generator.crt}:/etc/epsgen/mtls/generator.crt:ro
+      - ${EPSGEN_MTLS_SCRIPT_RUNNER_CERT_FILE:-/etc/epsgen/mtls/script-runner.crt}:/etc/epsgen/mtls/script-runner.crt:ro
+    environment:
+      EPSGEN_DATABASE_URL: postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-epsgen}?sslmode=disable
+      EPSGEN_SYSTEM_ADMIN_USER: ${EPSGEN_SYSTEM_ADMIN_USER:-admin}
+      EPSGEN_SECRET_KEY: ${EPSGEN_SECRET_KEY:-}
+      EPSGEN_CHAT_ATTACHMENTS_DIR: ${EPSGEN_CHAT_ATTACHMENTS_DIR:-}
+      EPSGEN_TLS_CERT_FILE: ${EPSGEN_TLS_CERT_FILE:-/etc/epsgen/certs/epsgen.crt}
+      EPSGEN_TLS_KEY_FILE: ${EPSGEN_TLS_KEY_FILE:-/etc/epsgen/certs/epsgen.key}
+      EPSGEN_BIND: 0.0.0.0:8080
+      EPSGEN_HOME: /opt/epsgen
+      EPSGEN_AGENT_BIND: 0.0.0.0:8443
+      EPSGEN_AGENT_ADDRESSES: ${EPSGEN_AGENT_ADDRESSES:-}
+      EPSGEN_AGENT_PUBLIC_URL: ${EPSGEN_AGENT_PUBLIC_URL:-}
+      EPSGEN_MTLS_CA_FILE: /etc/epsgen/mtls/ca.crt
+      EPSGEN_MTLS_CA_KEY_FILE: /etc/epsgen/mtls/ca.key
+      EPSGEN_MTLS_GENERATOR_CERT_FILE: /etc/epsgen/mtls/generator.crt
+      EPSGEN_MTLS_SCRIPT_RUNNER_CERT_FILE: /etc/epsgen/mtls/script-runner.crt
+    depends_on:
+      postgres:
+        condition: service_healthy
+      epsgen-generator:
+        condition: service_healthy
+      epsgen-script-runner:
+        condition: service_healthy
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.installer
+    image: frontend:local
+    container_name: epsgen-frontend
+    restart: unless-stopped
+    ports:
+      - "${EPSGEN_FRONTEND_BIND:-0.0.0.0:443}:80"
+    environment:
+      EPSGEN_TLS_CERT_FILE: ${EPSGEN_TLS_CERT_FILE:-/etc/epsgen/certs/epsgen.crt}
+      EPSGEN_TLS_KEY_FILE: ${EPSGEN_TLS_KEY_FILE:-/etc/epsgen/certs/epsgen.key}
+    volumes:
+      - ${EPSGEN_TLS_DIR:-/etc/epsgen/certs}:/etc/epsgen/certs:ro
+    depends_on:
+      - epsgen
+
+volumes:
+  postgres-data:
+  epsgen-state:

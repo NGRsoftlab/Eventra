@@ -1,0 +1,35 @@
+#!/usr/bin/env sh
+set -eu
+
+case "${1:-}" in
+  remove|purge)
+    # The CLI it calls is gone, so the daily job would only mail failures.
+    # Dumps in /var/backups/epsgen are data and stay where they are.
+    rm -f /etc/cron.d/epsgen-backup
+    ;;
+esac
+
+if [ "${1:-}" = "purge" ]; then
+  ENV_FILE=/etc/epsgen/epsgen.env
+  APP_HOME=/opt/epsgen
+  COMPOSE_FILE=docker-compose.installer.yml
+  if [ -f "$ENV_FILE" ]; then
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+    APP_HOME="${EPSGEN_HOME:-$APP_HOME}"
+    COMPOSE_FILE="${EPSGEN_COMPOSE_FILE:-$COMPOSE_FILE}"
+  fi
+
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1 && [ -f "$APP_HOME/$COMPOSE_FILE" ]; then
+    docker compose --env-file "$ENV_FILE" -f "$APP_HOME/$COMPOSE_FILE" down -v --remove-orphans --rmi local || true
+  fi
+
+  rm -rf /opt/epsgen
+  rm -rf /etc/epsgen
+  rm -f /usr/local/bin/epsgen
+
+  if command -v docker >/dev/null 2>&1; then
+    docker volume rm epsgen_postgres-data 2>/dev/null || true
+    docker image rm epsgen:local frontend:local 2>/dev/null || true
+  fi
+fi

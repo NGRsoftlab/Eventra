@@ -1,0 +1,14 @@
+#!/usr/bin/env sh
+set -eu
+
+ENV_FILE=/etc/epsgen/epsgen.env
+ENV_BACKUP=/etc/epsgen/epsgen.env.pkgsave
+
+case "${1:-}" in
+  upgrade|install)
+    if [ -f "$ENV_FILE" ]; then
+      cp -p "$ENV_FILE" "$ENV_BACKUP"
+      chmod 0600 "$ENV_BACKUP" 2>/dev/null || true
+    fi
+    ;;
+esac

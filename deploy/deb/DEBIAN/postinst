@@ -1,0 +1,118 @@
+#!/usr/bin/env sh
+set -eu
+
+case "${1:-}" in
+  configure) ;;
+  *) exit 0 ;;
+esac
+
+ENV_FILE=/etc/epsgen/epsgen.env
+ENV_BACKUP=/etc/epsgen/epsgen.env.pkgsave
+ENV_DEFAULT=/usr/share/epsgen/epsgen.env.default
+BACKUP_DIR=/var/backups/epsgen
+BACKUP_CRON=/etc/cron.d/epsgen-backup
+BACKUP_KEEP_DAYS=7
+
+restore_env_file() {
+  if [ ! -f "$ENV_BACKUP" ]; then
+    return
+  fi
+  if [ ! -f "$ENV_FILE" ]; then
+    cp -p "$ENV_BACKUP" "$ENV_FILE"
+    echo "epsgen: restored $ENV_FILE from the pre-upgrade copy."
+  fi
+  rm -f "$ENV_BACKUP"
+}
+
+merge_env_file() {
+  if [ ! -f "$ENV_FILE" ]; then
+    cp "$ENV_DEFAULT" "$ENV_FILE"
+    chmod 0600 "$ENV_FILE"
+    return
+  fi
+
+  if [ -s "$ENV_FILE" ] && [ -n "$(tail -c 1 "$ENV_FILE")" ]; then
+    printf '
+' >> "$ENV_FILE"
+  fi
+
+  added=""
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      *=*) ;;
+      *) continue ;;
+    esac
+    name="${line%%=*}"
+    case "$name" in
+      ''|*[!A-Za-z0-9_]*) continue ;;
+    esac
+    if ! grep -q "^$name=" "$ENV_FILE"; then
+      printf '%s\n' "$line" >> "$ENV_FILE"
+      added="$added $name"
+    fi
+  done < "$ENV_DEFAULT"
+
+  chmod 0600 "$ENV_FILE"
+  if [ -n "$added" ]; then
+    echo "epsgen: new settings appended to $ENV_FILE:$added"
+  fi
+}
+
+schedule_backup() {
+  mkdir -p "$BACKUP_DIR"
+  chmod 0700 "$BACKUP_DIR"
+
+  if [ ! -d /etc/cron.d ]; then
+    echo "epsgen: /etc/cron.d is missing, the daily database backup was not scheduled." >&2
+    echo "Install cron and run: epsgen backup_db -o $BACKUP_DIR/epsgen.dump" >&2
+    return
+  fi
+
+  # The schedule belongs to the host: once the file exists, upgrades leave it
+  # alone, so an edited or deliberately deleted job never comes back.
+  if [ -f "$BACKUP_CRON" ]; then
+    return
+  fi
+
+  cat > "$BACKUP_CRON" <<CRON
+# Daily epsgen database dump. Edit the schedule, the directory or the retention
+# here: the package never rewrites this file once it exists, and removes it only
+# when epsgen is uninstalled. Dumps themselves are never deleted by the package.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+30 3 * * * root umask 077; cd $BACKUP_DIR && epsgen backup_db >/dev/null && find $BACKUP_DIR -maxdepth 1 -name 'epsgen-*.dump' -type f -mtime +$BACKUP_KEEP_DAYS -delete
+CRON
+  chmod 0644 "$BACKUP_CRON"
+  echo "epsgen: daily database backup scheduled in $BACKUP_CRON (03:30, $BACKUP_DIR, keeps $BACKUP_KEEP_DAYS days)."
+}
+
+mkdir -p /etc/epsgen
+chmod 0755 /etc/epsgen 2>/dev/null || true
+restore_env_file
+merge_env_file
+schedule_backup
+
+ENV_AUTO_INSTALL="${EPSGEN_AUTO_INSTALL:-}"
+if [ -f "$ENV_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+fi
+if [ -n "$ENV_AUTO_INSTALL" ]; then
+  EPSGEN_AUTO_INSTALL="$ENV_AUTO_INSTALL"
+fi
+
+if [ "${EPSGEN_AUTO_INSTALL:-1}" = "1" ]; then
+  if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
+    # A failed deployment must not leave the package unconfigured: dpkg then
+    # blocks every later apt/dpkg run until it is repaired by hand. The files
+    # are already unpacked, so report the failure and let the install finish.
+    if ! /usr/local/bin/epsgen install; then
+      echo "epsgen: the package is installed, but the automatic deployment failed." >&2
+      echo "Fix the cause (Docker, network, permissions) and run: epsgen install" >&2
+    fi
+  else
+    echo "epsgen: docker compose is not available; skipping auto install." >&2
+    echo "Install Docker Compose and run: epsgen install" >&2
+  fi
+else
+  echo "epsgen: auto install disabled. Run: epsgen install"
+fi

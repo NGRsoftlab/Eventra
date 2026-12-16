@@ -1,0 +1,836 @@
+#!/usr/bin/env sh
+set -eu
+
+ENV_FILE="${EPSGEN_ENV:-/etc/epsgen/epsgen.env}"
+if [ -f "$ENV_FILE" ]; then
+  # shellcheck disable=SC1090
+  . "$ENV_FILE"
+fi
+
+APP_HOME="${EPSGEN_HOME:-/opt/epsgen}"
+COMPOSE_FILE="${EPSGEN_COMPOSE_FILE:-docker-compose.installer.yml}"
+COMPOSE="docker compose --env-file $ENV_FILE -f $APP_HOME/$COMPOSE_FILE"
+BUILD_STATE_FILE="${EPSGEN_BUILD_STATE:-/etc/epsgen/build.state}"
+GENERATOR_GID=10001
+
+# Sources that end up inside each image. Everything else in the tree - the SQL
+# schema, deploy scripts - is mounted or applied at runtime and never baked in.
+BACKEND_SOURCES="Dockerfile .dockerignore docker-compose.installer.yml go.mod go.sum cmd internal docs"
+FRONTEND_SOURCES="docker-compose.installer.yml frontend"
+
+usage() {
+  cat <<'EOF'
+Usage: epsgen <command>
+
+Commands:
+  install [--rebuild]
+                  Build the images whose sources changed, start
+                  Postgres/epsgen/frontend, and apply DB init SQL. Services
+                  whose image is untouched keep running; --rebuild builds
+                  every image regardless.
+  status|ps       Show container status.
+  down            Stop and remove the containers, keeping volumes and settings.
+  logs [svc]      Follow logs for all services or one service.
+  regen-cert      Reissue the self-signed HTTPS certificate in EPSGEN_TLS_DIR and
+                  restart backend and frontend. Existing certificates are never
+                  replaced by install or by a package upgrade.
+  backup_db [-o FILE|DIR]
+                  Dump the epsgen Postgres database into a compressed custom-format
+                  archive. Without -o, or with a directory, the file is named
+                  epsgen-YYYYMMDD-HHMMSS.dump in the current directory.
+  restore_db [-y] FILE
+                  Restore the database from a backup_db dump. Stops the backend
+                  for the restore, replaces the current data and brings back the
+                  services that were running. On any error nothing is changed.
+  purge [-y]      Stop everything and remove containers, images, volumes,
+                  certificates, the scheduled backup job, /opt/epsgen and
+                  /etc/epsgen. Dumps in /var/backups/epsgen and the binary
+                  itself are kept; use `dpkg --purge epsgen` to also remove
+                  the package.
+EOF
+}
+
+require_docker() {
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "docker is required but was not found in PATH" >&2
+    exit 1
+  fi
+  if ! docker compose version >/dev/null 2>&1; then
+    echo "docker compose plugin is required but was not found" >&2
+    exit 1
+  fi
+}
+
+compose() {
+  # Intentionally unquoted to allow the COMPOSE command parts above.
+  # shellcheck disable=SC2086
+  $COMPOSE "$@"
+}
+
+set_env_value() {
+  name="$1"
+  value="$2"
+  env_dir="$(dirname "$ENV_FILE")"
+  mkdir -p "$env_dir"
+  touch "$ENV_FILE"
+  tmp="$(mktemp)"
+  if grep -q "^$name=" "$ENV_FILE"; then
+    sed "s|^$name=.*|$name=$value|" "$ENV_FILE" > "$tmp"
+  else
+    cat "$ENV_FILE" > "$tmp"
+    printf '%s=%s\n' "$name" "$value" >> "$tmp"
+  fi
+  cat "$tmp" > "$ENV_FILE"
+  rm -f "$tmp"
+  export "$name=$value"
+}
+
+detect_host_ip() {
+  ip route get 1.1.1.1 2>/dev/null | sed -n 's/.* src \([0-9.]*\).*/\1/p' | head -n 1
+}
+
+tls_assets_exist() {
+  cert_file="${EPSGEN_TLS_CERT_FILE:-/etc/epsgen/certs/epsgen.crt}"
+  key_file="${EPSGEN_TLS_KEY_FILE:-/etc/epsgen/certs/epsgen.key}"
+  [ -s "$cert_file" ] && [ -s "$key_file" ]
+}
+
+configure_tls_san() {
+  default_san="DNS:localhost,IP:127.0.0.1,DNS:epsgen,DNS:epsgen.local"
+  current_san="${EPSGEN_TLS_SAN:-$default_san}"
+  host_ip="$(detect_host_ip || true)"
+
+  if [ -z "$host_ip" ]; then
+    return
+  fi
+  case "$current_san" in
+    *"IP:$host_ip"*)
+      return
+      ;;
+  esac
+  if [ "$current_san" != "$default_san" ]; then
+    return
+  fi
+
+  set_env_value EPSGEN_TLS_SAN "$current_san,IP:$host_ip"
+  if tls_assets_exist; then
+    echo "Added IP:$host_ip to EPSGEN_TLS_SAN. The existing certificate is kept;"
+    echo "run 'epsgen regen-cert' to reissue it with the new SAN."
+    return
+  fi
+  EPSGEN_TLS_REGENERATE=1
+  export EPSGEN_TLS_REGENERATE
+}
+
+prompt_bool() {
+  question="$1"
+  default_value="$2"
+  if [ ! -t 0 ]; then
+    printf '%s\n' "$default_value"
+    return
+  fi
+
+  if [ "$default_value" = "true" ]; then
+    suffix="[Y/n]"
+  else
+    suffix="[y/N]"
+  fi
+  while :; do
+    printf '%s %s ' "$question" "$suffix" >&2
+    read -r answer
+    answer="$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')"
+    case "$answer" in
+      "")
+        printf '%s\n' "$default_value"
+        return
+        ;;
+      y|yes|д|да)
+        printf '%s\n' "true"
+        return
+        ;;
+      n|no|н|нет)
+        printf '%s\n' "false"
+        return
+        ;;
+      *)
+        echo "Please answer yes or no." >&2
+        ;;
+    esac
+  done
+}
+
+state_key_exists() {
+  volume="$(docker volume ls --quiet --filter name=epsgen-state 2>/dev/null | head -n 1)"
+  if [ -z "$volume" ]; then
+    return 1
+  fi
+  docker run --rm --user 0:0 --entrypoint sh \
+    -v "$volume:/state:ro" \
+    epsgen:local \
+    -c '[ -s /state/secret.key ]' >/dev/null 2>&1
+}
+
+generate_secret_key() {
+  if [ -n "${EPSGEN_SECRET_KEY:-}" ] || [ -n "${EPSGEN_SECRET_KEY_FILE:-}" ]; then
+    return
+  fi
+  if state_key_exists; then
+    echo "Reusing the storage encryption key already present in the epsgen-state volume."
+    return
+  fi
+
+  key="$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"
+  if [ "${#key}" -ne 64 ]; then
+    echo "Failed to generate a 32-byte storage encryption key" >&2
+    exit 1
+  fi
+  echo "Generating storage encryption key..."
+  echo "Back EPSGEN_SECRET_KEY in $ENV_FILE up together with the database: without it saved"
+  echo "requests, variables, history and drafts stay encrypted and unreadable."
+  set_env_value EPSGEN_SECRET_KEY "$key"
+  chmod 0600 "$ENV_FILE" 2>/dev/null || true
+}
+
+postgres_data_exists() {
+  volume="$(docker volume ls --quiet --filter name=postgres-data 2>/dev/null | head -n 1)"
+  [ -n "$volume" ]
+}
+
+generate_postgres_password() {
+  # Postgres only reads POSTGRES_PASSWORD while initialising an empty data
+  # directory. Rotating it against an existing volume would leave the database
+  # on the old password and lock the backend out, so only a first install gets
+  # a generated one.
+  if postgres_data_exists; then
+    return
+  fi
+  case "${POSTGRES_PASSWORD:-}" in
+    ""|postgres) ;;
+    *) return ;;
+  esac
+
+  password="$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')"
+  if [ "${#password}" -ne 48 ]; then
+    echo "Failed to generate a Postgres password" >&2
+    exit 1
+  fi
+  echo "Generating Postgres password..."
+  echo "Back POSTGRES_PASSWORD in $ENV_FILE up together with the database: it is the"
+  echo "only copy, and Postgres keeps the hash inside the postgres-data volume."
+  set_env_value POSTGRES_PASSWORD "$password"
+  chmod 0600 "$ENV_FILE" 2>/dev/null || true
+}
+
+configure_agent_url() {
+  if [ -n "${EPSGEN_AGENT_PUBLIC_URL:-}" ]; then
+    return
+  fi
+  host_ip="$(detect_host_ip || true)"
+  if [ -z "$host_ip" ]; then
+    echo "Could not detect the host address: set EPSGEN_AGENT_PUBLIC_URL in $ENV_FILE so remote"
+    echo "generators and script runners know where to connect."
+    return
+  fi
+  publish="${EPSGEN_AGENT_PUBLISH:-0.0.0.0:8443}"
+  port="${publish##*:}"
+  set_env_value EPSGEN_AGENT_PUBLIC_URL "https://$host_ip:$port"
+  echo "Remote generators and script runners will connect to https://$host_ip:$port"
+}
+
+configure_install_options() {
+  configure_tls_san
+  configure_agent_url
+}
+
+image_exists() {
+  docker image inspect "$1" >/dev/null 2>&1
+}
+
+state_get() {
+  name="$1"
+  [ -f "$BUILD_STATE_FILE" ] || return 0
+  sed -n "s|^$name=||p" "$BUILD_STATE_FILE" | tail -n 1
+}
+
+state_set() {
+  name="$1"
+  value="$2"
+  mkdir -p "$(dirname "$BUILD_STATE_FILE")"
+  touch "$BUILD_STATE_FILE"
+  tmp="$(mktemp)"
+  grep -v "^$name=" "$BUILD_STATE_FILE" > "$tmp" || true
+  echo "$name=$value" >> "$tmp"
+  cat "$tmp" > "$BUILD_STATE_FILE"
+  rm -f "$tmp"
+  chmod 0600 "$BUILD_STATE_FILE" 2>/dev/null || true
+}
+
+source_fingerprint() {
+  for path in "$@"; do
+    [ -e "$APP_HOME/$path" ] || continue
+    find "$APP_HOME/$path" -type f ! -path '*/node_modules/*' ! -path '*/dist/*' \
+      -exec sha256sum {} + 2>/dev/null
+  done | sed "s| $APP_HOME/| |" | sort | sha256sum | cut -d' ' -f1
+}
+
+# Every `docker build` mints a new image id even when nothing changed, and
+# compose recreates a container as soon as the id under its tag moves. Building
+# only what actually changed is what keeps the rest of the stack running.
+build_service() {
+  svc="$1"
+  image="$2"
+  shift 2
+  # An empty fingerprint (no sha256sum on the host, unreadable tree) simply
+  # falls back to the old behaviour: build every time.
+  fingerprint="$(source_fingerprint "$@" 2>/dev/null || true)"
+  previous="$(state_get "build.$svc" || true)"
+
+  if [ "${EPSGEN_REBUILD:-0}" != "1" ] \
+     && [ -n "$fingerprint" ] \
+     && [ "$fingerprint" = "$previous" ] \
+     && image_exists "$image"; then
+    echo "$svc: sources unchanged, keeping $image"
+    return
+  fi
+
+  echo "Building $svc..."
+  DOCKER_BUILDKIT=1 compose build "$svc"
+  if [ -n "$fingerprint" ]; then
+    state_set "build.$svc" "$fingerprint"
+  fi
+}
+
+build_images() {
+  # Intentionally unquoted: the source lists are space-separated paths.
+  # shellcheck disable=SC2086
+  build_service epsgen-generator epsgen-generator:local $BACKEND_SOURCES
+  # shellcheck disable=SC2086
+  build_service epsgen-script-runner epsgen-script-runner:local $BACKEND_SOURCES
+  # shellcheck disable=SC2086
+  build_service epsgen epsgen:local $BACKEND_SOURCES
+  # shellcheck disable=SC2086
+  build_service frontend frontend:local $FRONTEND_SOURCES
+}
+
+wait_postgres() {
+  echo "Waiting for Postgres..."
+  i=0
+  until echo "select 1;" | compose exec -T postgres psql \
+    -U "${POSTGRES_USER:-postgres}" \
+    -d "${POSTGRES_DB:-epsgen}" \
+    -v ON_ERROR_STOP=1 >/dev/null 2>&1; do
+    i=$((i + 1))
+    if [ "$i" -gt 60 ]; then
+      echo "Postgres did not become ready in time" >&2
+      exit 1
+    fi
+    sleep 2
+  done
+}
+
+generate_tls_assets() {
+  if [ "${EPSGEN_TLS_AUTO:-1}" != "1" ]; then
+    return
+  fi
+
+  cert_file="${EPSGEN_TLS_CERT_FILE:-/etc/epsgen/certs/epsgen.crt}"
+  key_file="${EPSGEN_TLS_KEY_FILE:-/etc/epsgen/certs/epsgen.key}"
+  cert_dir="$(dirname "$cert_file")"
+  key_dir="$(dirname "$key_file")"
+  common_name="${EPSGEN_TLS_COMMON_NAME:-epsgen.local}"
+  san="${EPSGEN_TLS_SAN:-DNS:localhost,IP:127.0.0.1,DNS:epsgen,DNS:epsgen.local}"
+
+  if [ -s "$cert_file" ] && [ -s "$key_file" ] && [ "${EPSGEN_TLS_REGENERATE:-0}" != "1" ]; then
+    return
+  fi
+
+  if [ "${EPSGEN_TLS_REGENERATE:-0}" = "1" ] && [ -s "$cert_file" ] && [ -s "$key_file" ]; then
+    echo "Regenerating HTTPS certificate for epsgen..."
+  else
+    echo "Generating HTTPS certificate for epsgen..."
+  fi
+  mkdir -p "$cert_dir" "$key_dir"
+  chmod 0700 "$cert_dir" "$key_dir" 2>/dev/null || true
+
+  docker run --rm \
+    --user 0:0 \
+    --entrypoint openssl \
+    -v "$cert_dir:/certs" \
+    epsgen:local \
+    req -x509 -newkey rsa:2048 -sha256 -nodes -days "${EPSGEN_TLS_DAYS:-825}" \
+    -keyout "/certs/$(basename "$key_file")" \
+    -out "/certs/$(basename "$cert_file")" \
+    -subj "/CN=$common_name" \
+    -addext "subjectAltName=$san"
+
+  chmod 0600 "$key_file" 2>/dev/null || true
+  chmod 0644 "$cert_file" 2>/dev/null || true
+}
+
+require_mtls_path() {
+  path="$1"
+  mtls_dir="${EPSGEN_MTLS_DIR:-/etc/epsgen/mtls}"
+  if [ "$(dirname "$path")" != "$mtls_dir" ]; then
+    echo "mTLS file must be inside EPSGEN_MTLS_DIR ($mtls_dir): $path" >&2
+    exit 1
+  fi
+}
+
+generate_mtls_identity() {
+  name="$1"
+  common_name="$2"
+  san="$3"
+  usage="$4"
+  mtls_dir="${EPSGEN_MTLS_DIR:-/etc/epsgen/mtls}"
+  ca_file="${EPSGEN_MTLS_CA_FILE:-$mtls_dir/ca.crt}"
+  ca_key_file="${EPSGEN_MTLS_CA_KEY_FILE:-$mtls_dir/ca.key}"
+  case "$name" in
+    CLIENT)
+      cert_file="${EPSGEN_MTLS_CLIENT_CERT_FILE:-$mtls_dir/platform.crt}"
+      key_file="${EPSGEN_MTLS_CLIENT_KEY_FILE:-$mtls_dir/platform.key}"
+      ;;
+    GENERATOR)
+      cert_file="${EPSGEN_MTLS_GENERATOR_CERT_FILE:-$mtls_dir/generator.crt}"
+      key_file="${EPSGEN_MTLS_GENERATOR_KEY_FILE:-$mtls_dir/generator.key}"
+      ;;
+    SCRIPT_RUNNER)
+      cert_file="${EPSGEN_MTLS_SCRIPT_RUNNER_CERT_FILE:-$mtls_dir/script-runner.crt}"
+      key_file="${EPSGEN_MTLS_SCRIPT_RUNNER_KEY_FILE:-$mtls_dir/script-runner.key}"
+      ;;
+    *)
+      echo "Unknown mTLS identity: $name" >&2
+      exit 1
+      ;;
+  esac
+  key_mode=0600
+  key_group=0
+  if [ "$name" = "GENERATOR" ]; then
+    key_mode=0640
+    key_group="$GENERATOR_GID"
+  fi
+  require_mtls_path "$cert_file"
+  require_mtls_path "$key_file"
+
+  if [ -s "$cert_file" ] && [ -s "$key_file" ]; then
+    chown "0:$key_group" "$key_file" 2>/dev/null || true
+    chmod "$key_mode" "$key_file" 2>/dev/null || true
+    chmod 0644 "$cert_file" 2>/dev/null || true
+    return
+  fi
+  if [ -s "$cert_file" ] && [ ! -s "$key_file" ]; then
+    echo "mTLS certificate exists but its private key is missing: $cert_file" >&2
+    exit 1
+  fi
+
+  cert_name="$(basename "$cert_file")"
+  key_name="$(basename "$key_file")"
+  csr_name="$cert_name.csr"
+  ext_name="$cert_name.ext"
+  if [ ! -s "$key_file" ]; then
+    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+      genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "/mtls/$key_name"
+  fi
+  docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+    req -new -key "/mtls/$key_name" -out "/mtls/$csr_name" -subj "/CN=$common_name"
+  printf '%s\n' \
+    'basicConstraints=critical,CA:FALSE' \
+    'keyUsage=critical,digitalSignature,keyEncipherment' \
+    "extendedKeyUsage=$usage" \
+    "subjectAltName=$san" > "$mtls_dir/$ext_name"
+  docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+    x509 -req -sha256 -days "${EPSGEN_MTLS_DAYS:-825}" \
+    -in "/mtls/$csr_name" -CA "/mtls/$(basename "$ca_file")" \
+    -CAkey "/mtls/$(basename "$ca_key_file")" -CAserial /mtls/ca.srl -CAcreateserial \
+    -out "/mtls/$cert_name" -extfile "/mtls/$ext_name"
+  rm -f "$mtls_dir/$csr_name" "$mtls_dir/$ext_name"
+  chown "0:$key_group" "$key_file" 2>/dev/null || true
+  chmod "$key_mode" "$key_file" 2>/dev/null || true
+  chmod 0644 "$cert_file" 2>/dev/null || true
+}
+
+generate_mtls_assets() {
+  mtls_dir="${EPSGEN_MTLS_DIR:-/etc/epsgen/mtls}"
+  ca_file="${EPSGEN_MTLS_CA_FILE:-$mtls_dir/ca.crt}"
+  ca_key_file="${EPSGEN_MTLS_CA_KEY_FILE:-$mtls_dir/ca.key}"
+  require_mtls_path "$ca_file"
+  require_mtls_path "$ca_key_file"
+  mkdir -p "$mtls_dir"
+  chmod 0700 "$mtls_dir" 2>/dev/null || true
+
+  if [ ! -s "$ca_file" ] && [ ! -s "$ca_key_file" ]; then
+    for identity_file in \
+      "${EPSGEN_MTLS_CLIENT_CERT_FILE:-$mtls_dir/platform.crt}" \
+      "${EPSGEN_MTLS_CLIENT_KEY_FILE:-$mtls_dir/platform.key}" \
+      "${EPSGEN_MTLS_GENERATOR_CERT_FILE:-$mtls_dir/generator.crt}" \
+      "${EPSGEN_MTLS_GENERATOR_KEY_FILE:-$mtls_dir/generator.key}" \
+      "${EPSGEN_MTLS_SCRIPT_RUNNER_CERT_FILE:-$mtls_dir/script-runner.crt}" \
+      "${EPSGEN_MTLS_SCRIPT_RUNNER_KEY_FILE:-$mtls_dir/script-runner.key}"; do
+      if [ -s "$identity_file" ]; then
+        echo "mTLS identity exists but the CA is missing; existing keys were not replaced: $identity_file" >&2
+        exit 1
+      fi
+    done
+  fi
+  if [ -s "$ca_file" ] && [ ! -s "$ca_key_file" ]; then
+    echo "mTLS CA certificate exists but its private key is missing: $ca_file" >&2
+    exit 1
+  fi
+  if [ ! -s "$ca_key_file" ]; then
+    echo "Generating internal mTLS CA..."
+    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+      genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "/mtls/$(basename "$ca_key_file")"
+  fi
+  if [ ! -s "$ca_file" ]; then
+    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+      req -x509 -new -sha256 -days "${EPSGEN_MTLS_CA_DAYS:-3650}" \
+      -key "/mtls/$(basename "$ca_key_file")" -out "/mtls/$(basename "$ca_file")" \
+      -subj '/CN=epsgen internal service CA' \
+      -addext 'basicConstraints=critical,CA:TRUE' \
+      -addext 'keyUsage=critical,keyCertSign,cRLSign'
+  fi
+  chmod 0600 "$ca_key_file" 2>/dev/null || true
+  chmod 0644 "$ca_file" 2>/dev/null || true
+
+  generate_mtls_identity CLIENT epsgen-platform 'DNS:epsgen-platform' clientAuth
+  generate_mtls_identity GENERATOR epsgen-generator 'DNS:epsgen-generator' serverAuth
+  generate_mtls_identity SCRIPT_RUNNER epsgen-script-runner 'DNS:epsgen-script-runner' serverAuth
+}
+
+apply_sql() {
+  sql="$1"
+  i=0
+  until compose exec -T postgres psql \
+    -U "${POSTGRES_USER:-postgres}" \
+    -d "${POSTGRES_DB:-epsgen}" \
+    -v ON_ERROR_STOP=1 < "$sql"; do
+    i=$((i + 1))
+    if [ "$i" -gt 10 ]; then
+      echo "Failed to apply $(basename "$sql")" >&2
+      exit 1
+    fi
+    echo "Retrying $(basename "$sql") in 2s..."
+    sleep 2
+    wait_postgres
+  done
+}
+
+init_db() {
+  wait_postgres
+  for sql in "$APP_HOME"/deploy/postgres/init/*.sql; do
+    [ -f "$sql" ] || continue
+    echo "Applying $(basename "$sql")"
+    apply_sql "$sql"
+  done
+}
+
+svc_running() {
+  cid="$(compose ps -q "$1" 2>/dev/null || true)"
+  [ -n "$cid" ] || return 1
+  [ "$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null || echo false)" = "true" ]
+}
+
+resolve_dump_path() {
+  target="$1"
+  base="$2"
+  stamp="epsgen-$(date +%Y%m%d-%H%M%S).dump"
+  if [ -z "$target" ]; then
+    target="$base/$stamp"
+  else
+    case "$target" in
+      /*) ;;
+      *) target="$base/$target" ;;
+    esac
+    case "$target" in
+      */) target="${target%/}/$stamp" ;;
+    esac
+    if [ -d "$target" ]; then
+      target="${target%/}/$stamp"
+    fi
+  fi
+  target_dir="$(dirname "$target")"
+  if [ ! -d "$target_dir" ]; then
+    echo "backup_db: directory $target_dir does not exist" >&2
+    return 1
+  fi
+  printf '%s\n' "$target"
+}
+
+print_access_url() {
+  scheme="https"
+  bind="${EPSGEN_FRONTEND_BIND:-0.0.0.0:443}"
+  port="${bind##*:}"
+  host="${bind%:*}"
+  if [ "$host" = "$bind" ] || [ -z "$host" ] || [ "$host" = "0.0.0.0" ] || [ "$host" = "::" ]; then
+    host="$(detect_host_ip || true)"
+  fi
+  if [ -z "$host" ]; then
+    host="localhost"
+  fi
+
+  if [ "$port" = "443" ]; then
+    echo "epsgen frontend URL: $scheme://$host/"
+  else
+    echo "epsgen frontend URL: $scheme://$host:$port/"
+  fi
+}
+
+cmd="${1:-}"
+case "$cmd" in
+  install)
+    require_docker
+    shift || true
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        --rebuild)
+          EPSGEN_REBUILD=1
+          export EPSGEN_REBUILD
+          shift
+          ;;
+        *)
+          echo "install: unknown option $1" >&2
+          exit 2
+          ;;
+      esac
+    done
+    cd "$APP_HOME"
+    configure_install_options
+    build_images
+    generate_secret_key
+    generate_postgres_password
+    generate_tls_assets
+    generate_mtls_assets
+    compose up -d postgres
+    init_db
+    compose up -d epsgen-generator epsgen-script-runner
+    compose up -d epsgen frontend
+    compose ps
+    print_access_url
+    ;;
+  regen-cert)
+    require_docker
+    cd "$APP_HOME"
+    EPSGEN_TLS_AUTO=1
+    EPSGEN_TLS_REGENERATE=1
+    export EPSGEN_TLS_AUTO EPSGEN_TLS_REGENERATE
+    generate_tls_assets
+    compose restart epsgen frontend
+    print_access_url
+    ;;
+  status|ps)
+    require_docker
+    cd "$APP_HOME"
+    compose ps
+    ;;
+  down)
+    require_docker
+    cd "$APP_HOME"
+    compose down --remove-orphans
+    ;;
+  logs)
+    require_docker
+    cd "$APP_HOME"
+    shift || true
+    compose logs -f "$@"
+    ;;
+  backup_db)
+    require_docker
+    start_dir="$PWD"
+    cd "$APP_HOME"
+    shift || true
+    out=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -o|--output)
+          if [ "$#" -lt 2 ]; then
+            echo "backup_db: $1 requires a value" >&2
+            exit 2
+          fi
+          out="$2"
+          shift 2
+          ;;
+        *)
+          echo "backup_db: unknown option $1" >&2
+          exit 2
+          ;;
+      esac
+    done
+    # Paths are resolved against the caller's directory, not $APP_HOME: the
+    # daily cron job runs `cd /var/backups/epsgen && epsgen backup_db`.
+    out="$(resolve_dump_path "$out" "$start_dir")" || exit 2
+
+    # Custom format (-Fc) is binary and zlib-compressed; --compress=9 trades
+    # extra CPU for the smallest file. Restore with: pg_restore -d <db> <file>.
+    # --no-owner/--no-acl makes the dump portable across users and clusters.
+    tmp="${out}.partial"
+    echo "Dumping ${POSTGRES_DB:-epsgen} → $out"
+    if compose exec -T postgres pg_dump \
+        -U "${POSTGRES_USER:-postgres}" \
+        -d "${POSTGRES_DB:-epsgen}" \
+        --format=custom \
+        --compress=9 \
+        --no-owner \
+        --no-acl > "$tmp"; then
+      mv "$tmp" "$out"
+      size="$(du -h "$out" 2>/dev/null | cut -f1)"
+      echo "Wrote $out${size:+ (${size})}"
+    else
+      rm -f "$tmp"
+      echo "backup_db: pg_dump failed" >&2
+      exit 1
+    fi
+    ;;
+  restore_db)
+    require_docker
+    start_dir="$PWD"
+    cd "$APP_HOME"
+    shift || true
+    src=""
+    yes_flag=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -y|--yes)
+          yes_flag=1
+          shift
+          ;;
+        -i|--input)
+          if [ "$#" -lt 2 ]; then
+            echo "restore_db: $1 requires a value" >&2
+            exit 2
+          fi
+          src="$2"
+          shift 2
+          ;;
+        -*)
+          echo "restore_db: unknown option $1" >&2
+          exit 2
+          ;;
+        *)
+          if [ -n "$src" ]; then
+            echo "restore_db: only one dump file is accepted" >&2
+            exit 2
+          fi
+          src="$1"
+          shift
+          ;;
+      esac
+    done
+    if [ -z "$src" ]; then
+      echo "restore_db: dump file is required (epsgen restore_db FILE)" >&2
+      exit 2
+    fi
+    case "$src" in
+      /*) ;;
+      *) src="$start_dir/$src" ;;
+    esac
+    if [ ! -f "$src" ]; then
+      echo "restore_db: $src not found" >&2
+      exit 2
+    fi
+
+    if [ -z "$yes_flag" ]; then
+      answer="$(prompt_bool "Replace everything in ${POSTGRES_DB:-epsgen} with $src? Current data will be lost." "false")"
+      if [ "$answer" != "true" ]; then
+        echo "Aborted."
+        exit 0
+      fi
+    fi
+
+    restart_list=""
+    for svc in epsgen-generator epsgen-script-runner epsgen; do
+      if svc_running "$svc"; then
+        restart_list="$restart_list $svc"
+      fi
+    done
+
+    compose up -d postgres
+    wait_postgres
+
+    # The backend keeps connections open and would fight the DROPs, so it goes
+    # down for the restore and comes back only if it was running before.
+    echo "Stopping epsgen, epsgen-generator and epsgen-script-runner..."
+    compose stop epsgen epsgen-generator epsgen-script-runner >/dev/null 2>&1 || true
+
+    # --single-transaction makes the restore all-or-nothing: on any error the
+    # database is left exactly as it was.
+    echo "Restoring ${POSTGRES_DB:-epsgen} ← $src"
+    restore_status=0
+    compose exec -T postgres pg_restore \
+        -U "${POSTGRES_USER:-postgres}" \
+        -d "${POSTGRES_DB:-epsgen}" \
+        --clean \
+        --if-exists \
+        --no-owner \
+        --no-acl \
+        --single-transaction < "$src" || restore_status=$?
+
+    for svc in $restart_list; do
+      compose start "$svc" >/dev/null
+    done
+
+    if [ "$restore_status" -ne 0 ]; then
+      echo "restore_db: pg_restore failed, the database was left unchanged" >&2
+      exit 1
+    fi
+    echo "Restored ${POSTGRES_DB:-epsgen} from $src"
+    ;;
+  purge)
+    shift || true
+    yes_flag=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -y|--yes) yes_flag=1 ;;
+        *)
+          echo "purge: unknown option $1" >&2
+          exit 2
+          ;;
+      esac
+      shift
+    done
+
+    if [ "$(id -u)" -ne 0 ]; then
+      echo "purge: must be run as root (try: sudo epsgen purge)" >&2
+      exit 1
+    fi
+
+    if [ -z "$yes_flag" ]; then
+      answer="$(prompt_bool "Remove all epsgen containers, images, volumes, certificates, the scheduled backup job, /opt/epsgen and /etc/epsgen?" "false")"
+      if [ "$answer" != "true" ]; then
+        echo "Aborted."
+        exit 0
+      fi
+    fi
+
+    if command -v docker >/dev/null 2>&1; then
+      if docker compose version >/dev/null 2>&1 && [ -f "$APP_HOME/$COMPOSE_FILE" ]; then
+        echo "Stopping compose services and removing local images and volumes..."
+        compose down -v --remove-orphans --rmi local || true
+      fi
+
+      echo "Removing leftover volumes and images..."
+      docker volume rm epsgen_postgres-data epsgen_frontend-node-modules >/dev/null 2>&1 || true
+      docker image rm epsgen:local epsgen-generator:local epsgen-script-runner:local frontend:local >/dev/null 2>&1 || true
+    fi
+
+    echo "Removing /opt/epsgen and /etc/epsgen..."
+    rm -rf /opt/epsgen
+    rm -rf /etc/epsgen
+
+    # Without the compose stack the daily job has nothing to dump. Existing
+    # dumps in /var/backups/epsgen are data and stay untouched.
+    if [ -f /etc/cron.d/epsgen-backup ]; then
+      echo "Removing the scheduled backup job..."
+      rm -f /etc/cron.d/epsgen-backup
+    fi
+
+    echo "Purge complete. Dumps in /var/backups/epsgen were kept."
+    echo "The binary /usr/local/bin/epsgen was kept too; run 'dpkg --purge epsgen' to also remove the package."
+    ;;
+  ""|-h|--help|help)
+    usage
+    ;;
+  *)
+    echo "unknown command: $cmd" >&2
+    usage >&2
+    exit 2
+    ;;
+esac

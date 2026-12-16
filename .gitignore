@@ -1,0 +1,13 @@
+/bin/
+/build/
+/dist/
+/runs/
+/artifacts/
+/.local/
+/frontend/node_modules/
+/frontend/dist/
+*.exe
+*.test
+*.out
+coverage.*
+/.idea/
