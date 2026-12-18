@@ -1,14 +1,74 @@
-name: Build installer
+name: CI
 
 on:
   push:
+  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  go:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Build
+        run: go build ./...
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./...
+
+  frontend:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        run: npm --prefix frontend ci
+
+      - name: Test
+        run: npm --prefix frontend run test
+
+      - name: Build
+        run: npm --prefix frontend run build
+
+  docker:
+    needs: [go, frontend]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Build images
+        run: docker compose -f docker-compose.installer.yml build epsgen epsgen-generator epsgen-script-runner frontend
+
   build-installer:
+    if: github.event_name != 'pull_request'
+    needs: [go, frontend]
     runs-on: ubuntu-24.04
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -20,10 +80,15 @@ jobs:
         id: version
         shell: bash
         run: |
+          version="$(cat VERSION)"
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
-            version="${GITHUB_REF_NAME#v}"
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [[ "${tag_version}" != "${version}" ]]; then
+              echo "Tag version ${tag_version} does not match VERSION ${version}" >&2
+              exit 1
+            fi
           else
-            version="1.0.1-${GITHUB_RUN_NUMBER}"
+            version="${version}-${GITHUB_RUN_NUMBER}"
           fi
           echo "version=${version}" >> "${GITHUB_OUTPUT}"
 
@@ -40,8 +105,8 @@ jobs:
           retention-days: 7
 
   release:
-    if: github.ref_type == 'tag'
-    needs: build-installer
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [docker, build-installer]
     runs-on: ubuntu-24.04
     permissions:
       contents: write

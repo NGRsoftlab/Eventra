@@ -1,9 +1,9 @@
 #!/usr/bin/env sh
 set -eu
 
-VERSION="${1:-1.0.1}"
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 ROOT="$(CDPATH= cd -- "$SCRIPT_DIR/../.." && pwd)"
+VERSION="${1:-$(cat "$ROOT/VERSION")}"
 PACKAGE_NAME="epsgen"
 OUT_DIR="$ROOT/build/deb"
 STAGE_ROOT="$ROOT/build/.deb-stage"
@@ -35,6 +35,8 @@ tar \
     .gitignore \
     Dockerfile \
     docker-compose.installer.yml \
+    VERSION \
+    version.go \
     go.mod \
     go.sum \
     tools.go \
@@ -52,8 +54,13 @@ chmod 0755 "$STAGE/DEBIAN/preinst" "$STAGE/DEBIAN/postinst" "$STAGE/DEBIAN/prerm
 if command -v dpkg-deb >/dev/null 2>&1; then
   dpkg-deb --build --root-owner-group "$STAGE" "$DEB_PATH"
 elif command -v docker >/dev/null 2>&1; then
-  docker run --rm -v "$ROOT:/work" -w /work debian:bookworm-slim sh -c \
-    "dpkg-deb --build --root-owner-group build/.deb-stage/${PACKAGE_NAME}_${VERSION}_all build/deb/${PACKAGE_NAME}_${VERSION}_all.deb"
+  MSYS_NO_PATHCONV=1 docker run --rm -v "$ROOT:/work" -w /work debian:bookworm-slim sh -c \
+    "cp -R build/.deb-stage/${PACKAGE_NAME}_${VERSION}_all /tmp/package && \
+     find /tmp/package -type d -exec chmod 0755 {} + && \
+     find /tmp/package -type f -exec chmod 0644 {} + && \
+     chmod 0755 /tmp/package/DEBIAN/preinst /tmp/package/DEBIAN/postinst \
+       /tmp/package/DEBIAN/prerm /tmp/package/DEBIAN/postrm /tmp/package/usr/local/bin/epsgen && \
+     dpkg-deb --build --root-owner-group /tmp/package build/deb/${PACKAGE_NAME}_${VERSION}_all.deb"
 else
   echo "dpkg-deb or docker is required to build the package" >&2
   exit 1

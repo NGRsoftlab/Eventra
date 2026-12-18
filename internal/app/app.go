@@ -9,11 +9,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"runtime/debug"
 	"strings"
 	"sync"
 	"time"
 
+	"epsgen"
 	"epsgen/internal/adapter/exchange"
 	apitokenhttp "epsgen/internal/adapter/http/apitoken"
 	audithttp "epsgen/internal/adapter/http/audit"
@@ -315,7 +315,7 @@ func New(ctx context.Context) (*App, error) {
 	app.loadjobs = loadjobhttp.NewHandler(app.loadjobSvc, originPatterns)
 	app.mcp = mcphttp.NewHandler(app.loadjobSvc, templateService, placeholderService, authService, mcphttp.Options{
 		AllowedOrigins: cfg.API.CORSAllowedOrigins,
-		Version:        buildVersion(),
+		Version:        epsgen.Version,
 	})
 	app.correlationSvc = correlationuc.New(
 		correlationpg.NewRepository(app.db),
@@ -509,22 +509,6 @@ func attachmentDir() string {
 		stateDir = secrets.DefaultStateDir
 	}
 	return filepath.Join(stateDir, "chat-attachments")
-}
-
-func buildVersion() string {
-	info, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	if version := info.Main.Version; version != "" && version != "(devel)" {
-		return version
-	}
-	for _, setting := range info.Settings {
-		if setting.Key == "vcs.revision" && len(setting.Value) >= 12 {
-			return setting.Value[:12]
-		}
-	}
-	return ""
 }
 
 func seedSettings(cfg *config.Config) domainsettings.Settings {
