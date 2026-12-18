@@ -14,6 +14,12 @@ PrivateTmp=true
 ProtectHome=true
 ProtectSystem=false
 ReadWritePaths=/etc/epsgen /opt/epsgen /var/lib/epsgen /var/cache/epsgen /var/backups/epsgen /run/epsgen
+RuntimeDirectory=epsgen
+RuntimeDirectoryMode=0755
+CacheDirectory=epsgen
+CacheDirectoryMode=0755
+StateDirectory=epsgen
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target

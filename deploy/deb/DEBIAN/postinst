@@ -110,7 +110,9 @@ schedule_backup
 
 if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
   systemctl daemon-reload || true
-  systemctl enable --now epsgen-updater.service || true
+  if ! systemctl enable --now epsgen-updater.service; then
+    echo "epsgen: updater service did not start; inspect it with: journalctl -u epsgen-updater" >&2
+  fi
 fi
 
 ENV_AUTO_INSTALL="${EPSGEN_AUTO_INSTALL:-}"
