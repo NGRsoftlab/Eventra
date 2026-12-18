@@ -93,6 +93,7 @@ const {
   navigateToView,
   chatUnreadTotal,
   placementAlerts,
+  updateStatus,
 } = store;
 const confirmDialog = ref<HTMLElement | null>(null);
 useModalDialog(confirmDialog, closeConfirm);
@@ -237,6 +238,10 @@ const navBadges = computed<Partial<Record<ViewName, NavBadgeState>>>(() => {
   const badges: Partial<Record<ViewName, NavBadgeState>> = {};
   if (chatUnreadTotal.value > 0) badges.chat = { text: String(chatUnreadTotal.value), tone: "accent" };
   if (placementBadge.value) badges.placement = placementBadge.value;
+  const update = updateStatus.value?.available;
+  if (update) {
+    badges.settings = { text: "1", tone: "accent", title: `Доступно обновление Eventra ${update.version}` };
+  }
   return badges;
 });
 
@@ -546,7 +551,7 @@ watch(compactNavigation, (compact) => {
         </div>
       </nav>
 
-      <footer class="sidebar-footer" @click="onFooterClick">Eventra</footer>
+      <footer class="sidebar-footer" @click="onFooterClick">Made by Igor Safronov · NGRSOFTLAB</footer>
     </aside>
 
     <nav v-else class="mobile-nav">
