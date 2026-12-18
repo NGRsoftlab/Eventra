@@ -127,6 +127,12 @@ func writeFakeJSON(w http.ResponseWriter, body any) {
 	_ = json.NewEncoder(w).Encode(body)
 }
 
+func writeFakeUnplayable(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusBadRequest)
+	_ = json.NewEncoder(w).Encode(map[string]any{"message": "400 Bad request - Unplayable Job"})
+}
+
 func testOptions() Options {
 	return Options{
 		PollInterval:      2 * time.Millisecond,
@@ -207,6 +213,154 @@ func TestRunnerPlaysStepsInOrderAndCleansUpBranch(t *testing.T) {
 	}
 	if len(fake.branches) != 1 || !fake.branches["master"] {
 		t.Fatalf("branches left behind: %v", fake.branches)
+	}
+}
+
+func TestRunnerWaitsForCreatedJobToBecomeManual(t *testing.T) {
+	fake := newFakeGitLab("build-docker-test")
+	fake.jobStatus["build-docker-test"] = "created"
+	inner := fake.handler()
+	reads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") && strings.Contains(r.URL.Path, "/pipelines/") {
+			fake.mu.Lock()
+			reads++
+			if reads == 3 {
+				fake.jobStatus["build-docker-test"] = "manual"
+			}
+			fake.mu.Unlock()
+		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/play") {
+			fake.mu.Lock()
+			status := fake.jobStatus["build-docker-test"]
+			fake.mu.Unlock()
+			if status == "created" {
+				writeFakeUnplayable(w)
+				return
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	runner := NewRunner(testOptions())
+	if _, err := runner.Start(RunRequest{
+		RunID:      "run-created-job",
+		Kind:       KindProject,
+		TargetName: "gateway",
+		Connection: Connection{BaseURL: server.URL, Token: "token"},
+		Targets: []Target{{
+			Name:         "gateway",
+			ProjectID:    "232",
+			SourceBranch: "master",
+			Steps:        []string{"build-docker-test"},
+		}},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	status := waitForRun(t, runner, "run-created-job")
+	if status.Status != StatusSucceeded {
+		t.Fatalf("status = %q, error = %q", status.Status, status.Error)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.played) != 1 || fake.played[0] != "build-docker-test" {
+		t.Fatalf("played = %v, want one build-docker-test", fake.played)
+	}
+}
+
+func TestRunnerWaitsForAutomaticJobWithoutPlaying(t *testing.T) {
+	fake := newFakeGitLab("build-docker-test")
+	fake.jobStatus["build-docker-test"] = "created"
+	inner := fake.handler()
+	reads := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/jobs") && strings.Contains(r.URL.Path, "/pipelines/") {
+			fake.mu.Lock()
+			reads++
+			switch reads {
+			case 3:
+				fake.jobStatus["build-docker-test"] = "pending"
+			case 5:
+				fake.jobStatus["build-docker-test"] = "success"
+			}
+			fake.mu.Unlock()
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	runner := NewRunner(testOptions())
+	if _, err := runner.Start(RunRequest{
+		RunID:      "run-automatic-job",
+		Kind:       KindProject,
+		TargetName: "gateway",
+		Connection: Connection{BaseURL: server.URL, Token: "token"},
+		Targets: []Target{{
+			Name:         "gateway",
+			ProjectID:    "232",
+			SourceBranch: "master",
+			Steps:        []string{"build-docker-test"},
+		}},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	status := waitForRun(t, runner, "run-automatic-job")
+	if status.Status != StatusSucceeded {
+		t.Fatalf("status = %q, error = %q, targets = %+v", status.Status, status.Error, status.Targets)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if len(fake.played) != 0 {
+		t.Fatalf("played = %v, automatic job must not be played", fake.played)
+	}
+}
+
+func TestRunnerRetriesUnplayableManualJob(t *testing.T) {
+	fake := newFakeGitLab("build-docker-test")
+	inner := fake.handler()
+	playAttempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/play") {
+			fake.mu.Lock()
+			playAttempts++
+			attempt := playAttempts
+			fake.mu.Unlock()
+			if attempt == 1 {
+				writeFakeUnplayable(w)
+				return
+			}
+		}
+		inner.ServeHTTP(w, r)
+	}))
+	defer server.Close()
+
+	runner := NewRunner(testOptions())
+	if _, err := runner.Start(RunRequest{
+		RunID:      "run-unplayable-job",
+		Kind:       KindProject,
+		TargetName: "gateway",
+		Connection: Connection{BaseURL: server.URL, Token: "token"},
+		Targets: []Target{{
+			Name:         "gateway",
+			ProjectID:    "232",
+			SourceBranch: "master",
+			Steps:        []string{"build-docker-test"},
+		}},
+	}); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+
+	status := waitForRun(t, runner, "run-unplayable-job")
+	if status.Status != StatusSucceeded {
+		t.Fatalf("status = %q, error = %q", status.Status, status.Error)
+	}
+	fake.mu.Lock()
+	defer fake.mu.Unlock()
+	if playAttempts != 2 {
+		t.Fatalf("play attempts = %d, want 2", playAttempts)
 	}
 }
 

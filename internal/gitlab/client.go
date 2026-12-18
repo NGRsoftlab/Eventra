@@ -70,6 +70,12 @@ func (e *apiError) Error() string {
 	return fmt.Sprintf("gitlab: HTTP %d: %s", e.status, e.message)
 }
 
+func isUnplayableJob(err error) bool {
+	var apiErr *apiError
+	return errors.As(err, &apiErr) && apiErr.status == http.StatusBadRequest &&
+		strings.Contains(strings.ToLower(apiErr.message), "unplayable job")
+}
+
 func NewClient(baseURL, token string, timeout time.Duration) *Client {
 	if timeout <= 0 {
 		timeout = DefaultRequestTimeout

@@ -688,10 +688,9 @@ func (r *Runner) playStep(ctx context.Context, client *Client, entry *run, targe
 	})
 
 	if job.Status == "manual" || job.Status == "created" {
-		if err := client.PlayJob(ctx, target.ProjectID, job.ID); err != nil {
+		if err := r.startJob(ctx, client, entry, target, pipelineID, job); err != nil {
 			return Job{}, fmt.Errorf("запуск задачи %q: %w", step, err)
 		}
-		entry.logf("[%s] задача %q запущена (id=%d)", target.Name, step, job.ID)
 	} else {
 		entry.logf("[%s] задача %q уже в статусе %s, ждём завершения", target.Name, step, job.Status)
 	}
@@ -705,6 +704,51 @@ func (r *Runner) playStep(ctx context.Context, client *Client, entry *run, targe
 	}
 	entry.logf("[%s] задача %q успешно завершена", target.Name, step)
 	return finished, nil
+}
+
+func (r *Runner) startJob(ctx context.Context, client *Client, entry *run, target Target, pipelineID int64, job Job) error {
+	name := job.Name
+	deadline := time.Now().Add(r.opts.PipelineWait)
+	waitLogged := false
+	var playErr error
+	for {
+		if job.Status != "manual" && job.Status != "created" {
+			entry.logf("[%s] задача %q уже в статусе %s, ждём завершения", target.Name, name, job.Status)
+			return nil
+		}
+		if job.Status == "manual" {
+			playErr = client.PlayJob(ctx, target.ProjectID, job.ID)
+			if playErr == nil {
+				entry.logf("[%s] задача %q запущена (id=%d)", target.Name, name, job.ID)
+				return nil
+			}
+			if !isUnplayableJob(playErr) {
+				return playErr
+			}
+		}
+		if !waitLogged {
+			entry.logf("[%s] задача %q ещё не готова к запуску (%s), ждём", target.Name, name, job.Status)
+			waitLogged = true
+		}
+		if time.Now().After(deadline) {
+			if job.Status == "manual" && playErr != nil {
+				return playErr
+			}
+			return fmt.Errorf("задача %q не стала доступной для запуска за %s (статус %s)", name, r.opts.PipelineWait, job.Status)
+		}
+		if err := sleepCtx(ctx, r.opts.PollInterval); err != nil {
+			return err
+		}
+		jobs, err := client.PipelineJobs(ctx, target.ProjectID, pipelineID)
+		if err != nil {
+			return fmt.Errorf("чтение задач пайплайна %d: %w", pipelineID, err)
+		}
+		var found bool
+		job, found = findJob(jobs, name)
+		if !found {
+			return fmt.Errorf("задача %q пропала из пайплайна %d", name, pipelineID)
+		}
+	}
 }
 
 func (r *Runner) awaitJob(ctx context.Context, client *Client, entry *run, target Target, pipelineID int64, step string) (Job, error) {
