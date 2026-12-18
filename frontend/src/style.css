@@ -331,6 +331,11 @@ button:disabled {
   padding-right: 34px;
 }
 
+.app-password > input::-ms-reveal,
+.app-password > input::-ms-clear {
+  display: none;
+}
+
 .app-password > .app-tooltip {
   position: absolute;
   top: 0;

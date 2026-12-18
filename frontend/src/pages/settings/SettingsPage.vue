@@ -14,6 +14,7 @@ import {
   Zap,
 } from "lucide-vue-next";
 import { useAppStore } from "../../app/state/store";
+import AppSelect from "../../shared/ui/AppSelect.vue";
 import { useContextRefresh } from "../../shared/ui/useContextRefresh";
 import {
   applyUpdate,
@@ -354,6 +355,10 @@ function snapshotOption(item: UpdateSnapshot) {
   return `${shortDate(item.created_at)} · v${item.version} · ${snapshotReason(item.reason)} · ${formatBytes(item.size)}`;
 }
 
+const snapshotOptions = computed(() =>
+  updateSnapshots.value.map((item) => ({ value: item.id, label: snapshotOption(item) }))
+);
+
 async function checkForUpdate() {
   updateChecking.value = true;
   try {
@@ -555,11 +560,12 @@ onBeforeUnmount(() => {
             </p>
             <label v-if="updateSnapshots.length > 0">
               <span>Доступные snapshot</span>
-              <select v-model="selectedSnapshotID" :disabled="updateRunning">
-                <option v-for="item in updateSnapshots" :key="item.id" :value="item.id">
-                  {{ snapshotOption(item) }}
-                </option>
-              </select>
+              <AppSelect
+                v-model="selectedSnapshotID"
+                :options="snapshotOptions"
+                :disabled="updateRunning"
+                aria-label="Доступные snapshot"
+              />
               <small class="snapshot-id">{{ selectedSnapshotID }}</small>
             </label>
             <small v-else-if="snapshotsError" class="settings-dirty">{{ snapshotsError }}</small>
