@@ -25,10 +25,69 @@ export type PresenceSnapshot = {
 };
 
 export type NotificationMessage = {
+  id?: number;
   type: string;
+  title?: string;
   message: string;
   from: string;
   sent_at: string;
+  created_at?: string;
+  read_at?: string;
+  data?: Record<string, unknown>;
+};
+
+export type NotificationList = {
+  items: NotificationMessage[];
+  unread: number;
+};
+
+export type UpdateRelease = {
+  version: string;
+  title: string;
+  notes: string;
+  page_url: string;
+  package_url: string;
+  manifest_url: string;
+  signature_url: string;
+  published_at?: string;
+};
+
+export type UpdateCheckState = {
+  current_version: string;
+  available?: UpdateRelease;
+  last_checked_at?: string;
+  last_error?: string;
+};
+
+export type UpdateOperation = {
+  state: string;
+  operation?: string;
+  version?: string;
+  snapshot_id?: string;
+  message?: string;
+  error?: string;
+  started_at?: string;
+  updated_at: string;
+  finished_at?: string;
+  rolled_back?: boolean;
+};
+
+export type UpdateStatus = UpdateCheckState & {
+  updater_available: boolean;
+  updater_error?: string;
+  operation: UpdateOperation;
+};
+
+export type UpdateSnapshot = {
+  id: string;
+  version: string;
+  reason: string;
+  created_at: string;
+  size: number;
+};
+
+export type UpdateSnapshotList = {
+  items: UpdateSnapshot[];
 };
 
 export type AuditEvent = {

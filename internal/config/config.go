@@ -114,6 +114,13 @@ type APIConfig struct {
 	TLS                 ServerTLSConfig `json:"tls"`
 	SSH                 SSHConfig       `json:"ssh"`
 	GitLab              GitLabConfig    `json:"gitlab"`
+	Update              UpdateConfig    `json:"update"`
+}
+
+type UpdateConfig struct {
+	FeedURL       string        `json:"feed_url"`
+	UpdaterSocket string        `json:"updater_socket"`
+	CheckInterval time.Duration `json:"check_interval"`
 }
 
 type SSHConfig struct {
@@ -441,6 +448,11 @@ func Default() *Config {
 				SessionTTL:          12 * time.Hour,
 				SystemAdminUsername: "admin",
 			},
+			Update: UpdateConfig{
+				FeedURL:       "https://api.github.com/repos/NGRsoftlab/Eventra/releases",
+				UpdaterSocket: "/run/epsgen/updater.sock",
+				CheckInterval: 6 * time.Hour,
+			},
 		},
 	}
 	_ = cfg.Validate()
@@ -468,6 +480,15 @@ func (c *Config) Validate() error {
 	}
 	if c.API.GitLab.RequestTimeout <= 0 {
 		c.API.GitLab.RequestTimeout = DefaultGitLabRequestTimeout
+	}
+	if strings.TrimSpace(c.API.Update.FeedURL) == "" {
+		c.API.Update.FeedURL = "https://api.github.com/repos/NGRsoftlab/Eventra/releases"
+	}
+	if strings.TrimSpace(c.API.Update.UpdaterSocket) == "" {
+		c.API.Update.UpdaterSocket = "/run/epsgen/updater.sock"
+	}
+	if c.API.Update.CheckInterval <= 0 {
+		c.API.Update.CheckInterval = 6 * time.Hour
 	}
 	if c.Generator.GOGC == 0 {
 		c.Generator.GOGC = DefaultGeneratorGOGC

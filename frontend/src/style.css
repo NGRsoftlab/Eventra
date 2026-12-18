@@ -8978,6 +8978,79 @@ a.text-button {
   gap: 12px;
 }
 
+.update-body {
+  gap: 16px;
+}
+
+.update-summary {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+
+.update-metric {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--control-radius);
+  background: var(--panel-soft);
+  padding: 12px;
+}
+
+.update-metric span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.update-metric strong {
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+
+.update-detail {
+  background: var(--panel-soft);
+}
+
+.update-detail .settings-card-body {
+  gap: 8px;
+}
+
+.update-detail p {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.update-confirm .settings-nav-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.update-restore {
+  display: grid;
+  gap: 10px;
+  border-top: 1px solid var(--border-soft);
+  padding-top: 16px;
+}
+
+.update-restore label {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.update-restore select {
+  width: 100%;
+}
+
+.snapshot-id {
+  color: var(--muted);
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
 .settings-fields label,
 .settings-fields .settings-toggle-field {
   max-width: 360px;

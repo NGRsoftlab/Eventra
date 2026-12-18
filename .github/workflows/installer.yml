@@ -70,6 +70,8 @@ jobs:
     if: github.event_name != 'pull_request'
     needs: [go, frontend]
     runs-on: ubuntu-24.04
+    env:
+      EPSGEN_RELEASE_PUBLIC_KEY: ${{ vars.EPSGEN_RELEASE_PUBLIC_KEY }}
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
@@ -114,14 +116,38 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
       - name: Download installer
         uses: actions/download-artifact@v4
         with:
           name: epsgen-installer-${{ needs.build-installer.outputs.version }}
           path: release
 
+      - name: Sign installer
+        shell: bash
+        env:
+          EPSGEN_RELEASE_SIGNING_KEY: ${{ secrets.EPSGEN_RELEASE_SIGNING_KEY }}
+          EPSGEN_RELEASE_PUBLIC_KEY: ${{ vars.EPSGEN_RELEASE_PUBLIC_KEY }}
+        run: |
+          if [[ -z "$EPSGEN_RELEASE_SIGNING_KEY" || -z "$EPSGEN_RELEASE_PUBLIC_KEY" ]]; then
+            echo "Configure EPSGEN_RELEASE_SIGNING_KEY secret and EPSGEN_RELEASE_PUBLIC_KEY variable" >&2
+            exit 1
+          fi
+          go run ./cmd/epsgen-release sign \
+            --package "release/epsgen_${{ needs.build-installer.outputs.version }}_amd64.deb" \
+            --version "${{ needs.build-installer.outputs.version }}" \
+            --output release
+          go run ./cmd/epsgen-release verify \
+            --package "release/epsgen_${{ needs.build-installer.outputs.version }}_amd64.deb" \
+            --manifest "release/epsgen_${{ needs.build-installer.outputs.version }}.manifest.json" \
+            --signature "release/epsgen_${{ needs.build-installer.outputs.version }}.manifest.json.sig"
+
       - name: Create GitHub release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" release/epsgen_*.deb --title "Eventra ${GITHUB_REF_NAME#v}" --generate-notes
+        run: gh release create "${GITHUB_REF_NAME}" release/epsgen_*.deb release/epsgen_*.manifest.json release/epsgen_*.manifest.json.sig --title "Eventra ${GITHUB_REF_NAME#v}" --generate-notes

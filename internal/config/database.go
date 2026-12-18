@@ -26,6 +26,17 @@ func ApplyEnv(cfg *Config) {
 			cfg.API.Auth.SessionTTL = parsed
 		}
 	}
+	if value := strings.TrimSpace(os.Getenv("EPSGEN_UPDATE_FEED_URL")); value != "" {
+		cfg.API.Update.FeedURL = strings.TrimRight(value, "/")
+	}
+	if value := strings.TrimSpace(os.Getenv("EPSGEN_UPDATER_SOCKET")); value != "" {
+		cfg.API.Update.UpdaterSocket = value
+	}
+	if value := strings.TrimSpace(os.Getenv("EPSGEN_UPDATE_CHECK_INTERVAL")); value != "" {
+		if parsed, err := time.ParseDuration(value); err == nil && parsed > 0 {
+			cfg.API.Update.CheckInterval = parsed
+		}
+	}
 	if value := strings.TrimSpace(os.Getenv("EPSGEN_SSH_CONNECT_TIMEOUT")); value != "" {
 		if parsed, err := time.ParseDuration(value); err == nil {
 			cfg.API.SSH.ConnectTimeout = parsed

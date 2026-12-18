@@ -60,6 +60,7 @@ func isAdminOnlyPath(path string) bool {
 		strings.HasPrefix(path, "/api/remote-hosts") ||
 		strings.HasPrefix(path, "/api/presence") ||
 		strings.HasPrefix(path, "/api/placement") ||
+		strings.HasPrefix(path, "/api/updates") ||
 		isGitLabSettingsPath(path)
 }
 

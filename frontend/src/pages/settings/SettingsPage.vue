@@ -1,14 +1,36 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { Database, MessageCircle, PlugZap, RotateCcw, Save, Server, Undo2, Zap } from "lucide-vue-next";
+import {
+  ArrowUpCircle,
+  Database,
+  MessageCircle,
+  PlugZap,
+  RefreshCw,
+  RotateCcw,
+  Save,
+  Server,
+  ShieldCheck,
+  Undo2,
+  Zap,
+} from "lucide-vue-next";
 import { useAppStore } from "../../app/state/store";
 import { useContextRefresh } from "../../shared/ui/useContextRefresh";
+import {
+  applyUpdate,
+  checkUpdates,
+  getUpdateSnapshots,
+  getUpdateStatus,
+  restoreSnapshot,
+} from "../../shared/api/updates";
+import { formatBytes } from "../../app/state/lib/format";
 import type {
   LdapSettings,
   LdapSettingsPayload,
   LdapTlsMode,
   PlatformSettings,
   RetentionPolicy,
+  UpdateSnapshot,
+  UpdateStatus,
 } from "../../shared/api/types";
 
 const {
@@ -44,6 +66,7 @@ const retentionRows: RetentionRow[] = [
 // Оглавление страницы: и в боковом списке, и якорями секций ниже. Порядок
 // массива задаёт порядок секций на странице.
 const sections = [
+  { id: "settings-update", label: "Обновление", icon: ArrowUpCircle },
   { id: "settings-generation", label: "Генерация", icon: Zap },
   { id: "settings-retention", label: "Хранение данных", icon: Database },
   { id: "settings-ssh", label: "SSH", icon: Server },
@@ -58,7 +81,7 @@ const activeSection = ref(sections[0].id);
 
 function refreshSettings() {
   return guarded(async () => {
-    await Promise.all([loadPlatformSettings(), loadLdapSettings()]);
+    await Promise.all([loadPlatformSettings(), loadLdapSettings(), loadUpdateStatus(), loadSnapshots()]);
   });
 }
 
@@ -99,6 +122,21 @@ const ldapChecking = ref(false);
 const ldapPasswordStored = ref(false);
 const platformBaseline = ref("");
 const ldapBaseline = ref("");
+const updateStatus = ref<UpdateStatus | null>(null);
+const updateSnapshots = ref<UpdateSnapshot[]>([]);
+const selectedSnapshotID = ref("");
+const snapshotsError = ref("");
+const updateChecking = ref(false);
+const updateConfirmAction = ref<"update" | "restore" | null>(null);
+const updatePassword = ref("");
+const updateSubmitting = ref(false);
+let updatePollTimer: number | undefined;
+
+const updateRunning = computed(() =>
+  ["pending", "downloading", "snapshotting", "installing", "checking", "restoring", "rolling_back"].includes(
+    updateStatus.value?.operation.state || ""
+  )
+);
 
 const tlsModes: { value: LdapTlsMode; label: string }[] = [
   { value: "none", label: "Без шифрования (389)" },
@@ -268,6 +306,98 @@ watch(ldapSettings, (settings) => {
   if (settings) applyLdapToForm(settings);
 });
 
+async function loadUpdateStatus(silent = false) {
+  const wasRunning = updateRunning.value;
+  try {
+    updateStatus.value = await getUpdateStatus();
+    if (updateRunning.value) ensureUpdatePolling();
+    else {
+      stopUpdatePolling();
+      if (wasRunning) await loadSnapshots();
+    }
+  } catch (error) {
+    if (!silent) throw error;
+  }
+}
+
+async function loadSnapshots() {
+  try {
+    const response = await getUpdateSnapshots();
+    updateSnapshots.value = response.items;
+    snapshotsError.value = "";
+    if (!response.items.some((item) => item.id === selectedSnapshotID.value)) {
+      const preferred = updateStatus.value?.operation.snapshot_id;
+      selectedSnapshotID.value =
+        response.items.find((item) => item.id === preferred)?.id || response.items[0]?.id || "";
+    }
+  } catch (error) {
+    updateSnapshots.value = [];
+    selectedSnapshotID.value = "";
+    snapshotsError.value = error instanceof Error ? error.message : String(error);
+  }
+}
+
+function snapshotReason(reason: string) {
+  switch (reason) {
+    case "daily":
+      return "Ежедневный";
+    case "pre-update":
+      return "Перед обновлением";
+    case "pre-restore":
+      return "Перед восстановлением";
+    default:
+      return "Ручной";
+  }
+}
+
+function snapshotOption(item: UpdateSnapshot) {
+  return `${shortDate(item.created_at)} · v${item.version} · ${snapshotReason(item.reason)} · ${formatBytes(item.size)}`;
+}
+
+async function checkForUpdate() {
+  updateChecking.value = true;
+  try {
+    const state = await checkUpdates();
+    updateStatus.value = updateStatus.value
+      ? { ...updateStatus.value, ...state }
+      : { ...state, updater_available: false, operation: { state: "idle", updated_at: new Date().toISOString() } };
+  } finally {
+    updateChecking.value = false;
+  }
+}
+
+function openUpdateConfirmation(action: "update" | "restore") {
+  updateConfirmAction.value = action;
+  updatePassword.value = "";
+}
+
+async function submitUpdateAction() {
+  if (!updateConfirmAction.value || !updatePassword.value || updateSubmitting.value) return;
+  updateSubmitting.value = true;
+  try {
+    const operation =
+      updateConfirmAction.value === "update"
+        ? await applyUpdate(updatePassword.value)
+        : await restoreSnapshot(selectedSnapshotID.value, updatePassword.value);
+    if (updateStatus.value) updateStatus.value.operation = operation;
+    updateConfirmAction.value = null;
+    updatePassword.value = "";
+    ensureUpdatePolling();
+  } finally {
+    updateSubmitting.value = false;
+  }
+}
+
+function ensureUpdatePolling() {
+  if (updatePollTimer) return;
+  updatePollTimer = window.setInterval(() => void loadUpdateStatus(true), 2000);
+}
+
+function stopUpdatePolling() {
+  if (updatePollTimer) window.clearInterval(updatePollTimer);
+  updatePollTimer = undefined;
+}
+
 function scrollToSection(id: string) {
   const target = document.getElementById(id);
   if (!target) return;
@@ -307,6 +437,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("scroll", syncActiveSection);
   window.removeEventListener("resize", syncActiveSection);
+  stopUpdatePolling();
 });
 </script>
 
@@ -358,6 +489,152 @@ onBeforeUnmount(() => {
     </aside>
 
     <div class="settings-sections">
+      <section id="settings-update" class="settings-card table-panel">
+        <div class="settings-card-head">
+          <h2><ArrowUpCircle :size="15" /> Обновление платформы</h2>
+          <p>Подписанный релиз, полный snapshot перед установкой и автоматический откат при ошибке запуска.</p>
+        </div>
+        <div class="settings-card-body update-body">
+          <div class="update-summary">
+            <div class="update-metric">
+              <span>Текущая версия</span>
+              <strong>{{ updateStatus?.current_version || "—" }}</strong>
+            </div>
+            <div class="update-metric">
+              <span>Последняя проверка</span>
+              <strong>{{
+                updateStatus?.last_checked_at ? shortDate(updateStatus.last_checked_at) : "ещё не выполнялась"
+              }}</strong>
+            </div>
+          </div>
+          <small v-if="updateStatus?.last_error" class="settings-dirty">{{ updateStatus.last_error }}</small>
+          <small v-if="updateStatus?.updater_error" class="settings-note"
+            >Служба обновления: {{ updateStatus.updater_error }}</small
+          >
+
+          <div v-if="updateStatus?.available" class="settings-card table-panel update-detail">
+            <div class="settings-card-body">
+              <h3 class="settings-subhead">
+                {{ updateStatus.available.title || `Eventra ${updateStatus.available.version}` }}
+              </h3>
+              <p>{{ updateStatus.available.notes || "Описание релиза не указано." }}</p>
+              <a
+                v-if="updateStatus.available.page_url"
+                :href="updateStatus.available.page_url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                Открыть страницу релиза
+              </a>
+            </div>
+          </div>
+          <p v-else class="settings-note">Новая версия не найдена.</p>
+
+          <div
+            v-if="updateStatus?.operation.state && updateStatus.operation.state !== 'idle'"
+            class="settings-card table-panel update-detail"
+          >
+            <div class="settings-card-body">
+              <strong>{{ updateStatus.operation.message || updateStatus.operation.state }}</strong>
+              <p v-if="updateStatus.operation.snapshot_id" class="settings-note">
+                Snapshot: {{ updateStatus.operation.snapshot_id }}
+              </p>
+              <small v-if="updateStatus.operation.error" class="settings-dirty">{{
+                updateStatus.operation.error
+              }}</small>
+              <small v-if="updateStatus.operation.rolled_back" class="settings-note"
+                >Предыдущая версия восстановлена автоматически.</small
+              >
+            </div>
+          </div>
+
+          <div class="update-restore">
+            <h3 class="settings-subhead">Восстановление</h3>
+            <p class="settings-note">
+              Выберите snapshot по дате и версии. Перед откатом текущее состояние будет сохранено.
+            </p>
+            <label v-if="updateSnapshots.length > 0">
+              <span>Доступные snapshot</span>
+              <select v-model="selectedSnapshotID" :disabled="updateRunning">
+                <option v-for="item in updateSnapshots" :key="item.id" :value="item.id">
+                  {{ snapshotOption(item) }}
+                </option>
+              </select>
+              <small class="snapshot-id">{{ selectedSnapshotID }}</small>
+            </label>
+            <small v-else-if="snapshotsError" class="settings-dirty">{{ snapshotsError }}</small>
+            <small v-else class="settings-note">Доступных snapshot пока нет.</small>
+            <div>
+              <button
+                class="text-button compact-action"
+                type="button"
+                :disabled="!selectedSnapshotID || !updateStatus?.updater_available || updateRunning"
+                @click="openUpdateConfirmation('restore')"
+              >
+                <ShieldCheck :size="16" />
+                Восстановление
+              </button>
+            </div>
+          </div>
+
+          <div v-if="updateConfirmAction" class="settings-card table-panel update-detail update-confirm">
+            <div class="settings-card-body">
+              <small v-if="updateConfirmAction === 'restore'" class="snapshot-id"
+                >Snapshot: {{ selectedSnapshotID }}</small
+              >
+              <label>
+                <span>Пароль системного администратора</span>
+                <input
+                  v-model="updatePassword"
+                  type="password"
+                  autocomplete="current-password"
+                  @keydown.enter.prevent="guarded(submitUpdateAction)"
+                />
+                <small>
+                  {{
+                    updateConfirmAction === "update"
+                      ? "Активные задачи будут остановлены. Сначала создаётся полный snapshot."
+                      : "Текущее состояние будет сохранено в защитный snapshot перед откатом."
+                  }}
+                </small>
+              </label>
+              <div class="settings-nav-actions">
+                <button
+                  class="primary-button"
+                  type="button"
+                  :disabled="!updatePassword || updateSubmitting"
+                  @click="guarded(submitUpdateAction)"
+                >
+                  {{ updateConfirmAction === "update" ? "Начать обновление" : "Начать откат" }}
+                </button>
+                <button class="text-button" type="button" @click="updateConfirmAction = null">Отмена</button>
+              </div>
+            </div>
+          </div>
+        </div>
+        <div class="settings-card-foot">
+          <button
+            class="text-button compact-action"
+            type="button"
+            :disabled="updateChecking || updateRunning"
+            @click="guarded(checkForUpdate)"
+          >
+            <RefreshCw :size="16" />
+            {{ updateChecking ? "Проверяем…" : "Проверить обновления" }}
+          </button>
+          <button
+            v-if="updateStatus?.available"
+            class="primary-button"
+            type="button"
+            :disabled="!updateStatus.updater_available || updateRunning"
+            @click="openUpdateConfirmation('update')"
+          >
+            <ArrowUpCircle :size="16" />
+            Обновить до {{ updateStatus.available.version }}
+          </button>
+        </div>
+      </section>
+
       <section id="settings-generation" class="settings-card table-panel">
         <div class="settings-card-head">
           <h2><Zap :size="15" /> Генерация</h2>
@@ -395,7 +672,9 @@ onBeforeUnmount(() => {
             <label>
               <span>Аренда генератора, секунд</span>
               <input v-model="form.lease_ttl_seconds" type="text" inputmode="numeric" autocomplete="off" />
-              <small>Сколько генератор шлёт без связи с платформой, потом сам останавливает нагрузку: 10 — 600 с.</small>
+              <small
+                >Сколько генератор шлёт без связи с платформой, потом сам останавливает нагрузку: 10 — 600 с.</small
+              >
             </label>
             <label>
               <span>Продление аренды, секунд</span>

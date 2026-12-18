@@ -11,6 +11,7 @@ ENV_BACKUP=/etc/epsgen/epsgen.env.pkgsave
 ENV_DEFAULT=/usr/share/epsgen/epsgen.env.default
 BACKUP_DIR=/var/backups/epsgen
 BACKUP_CRON=/etc/cron.d/epsgen-backup
+SNAPSHOT_CRON=/etc/cron.d/epsgen-snapshot
 BACKUP_KEEP_DAYS=7
 
 restore_env_file() {
@@ -58,19 +59,34 @@ merge_env_file() {
   fi
 }
 
+schedule_daily_snapshot() {
+  if [ -f "$SNAPSHOT_CRON" ]; then
+    return
+  fi
+  cat > "$SNAPSHOT_CRON" <<CRON
+# Daily full Eventra snapshot with seven-day retention. This file belongs to the
+# host and is left untouched on upgrades once it exists. Snapshots survive removal.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+40 3 * * * root umask 077; epsgen snapshot create --reason daily >/dev/null && epsgen snapshot prune-daily >/dev/null
+CRON
+  chmod 0644 "$SNAPSHOT_CRON"
+  echo "epsgen: daily full snapshot scheduled in $SNAPSHOT_CRON (03:40, keeps $BACKUP_KEEP_DAYS days)."
+}
+
 schedule_backup() {
   mkdir -p "$BACKUP_DIR"
   chmod 0700 "$BACKUP_DIR"
 
   if [ ! -d /etc/cron.d ]; then
-    echo "epsgen: /etc/cron.d is missing, the daily database backup was not scheduled." >&2
-    echo "Install cron and run: epsgen backup_db -o $BACKUP_DIR/epsgen.dump" >&2
+    echo "epsgen: /etc/cron.d is missing, daily database backups and full snapshots were not scheduled." >&2
+    echo "Install cron, then run: epsgen backup_db and epsgen snapshot create" >&2
     return
   fi
 
   # The schedule belongs to the host: once the file exists, upgrades leave it
   # alone, so an edited or deliberately deleted job never comes back.
   if [ -f "$BACKUP_CRON" ]; then
+    schedule_daily_snapshot
     return
   fi
 
@@ -83,6 +99,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 CRON
   chmod 0644 "$BACKUP_CRON"
   echo "epsgen: daily database backup scheduled in $BACKUP_CRON (03:30, $BACKUP_DIR, keeps $BACKUP_KEEP_DAYS days)."
+  schedule_daily_snapshot
 }
 
 mkdir -p /etc/epsgen
@@ -90,6 +107,11 @@ chmod 0755 /etc/epsgen 2>/dev/null || true
 restore_env_file
 merge_env_file
 schedule_backup
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+  systemctl daemon-reload || true
+  systemctl enable --now epsgen-updater.service || true
+fi
 
 ENV_AUTO_INSTALL="${EPSGEN_AUTO_INSTALL:-}"
 if [ -f "$ENV_FILE" ]; then

@@ -13,7 +13,9 @@ Eventra ставится на один хост из Debian-пакета: пак
 
 Основной способ установки - Debian-пакет `epsgen`.
 
-Пакет кладёт проект в `/opt/epsgen`, конфиг в `/etc/epsgen/epsgen.env` и CLI-обёртку в `/usr/local/bin/epsgen`. Systemd unit не создаётся: приложение управляется через Docker Compose и команды `epsgen install`, `epsgen status`, `epsgen logs`, `epsgen down`, `epsgen backup_db`, `epsgen restore_db`, `epsgen regen-cert`, `epsgen purge`.
+Пакет кладёт проект в `/opt/epsgen`, конфиг в `/etc/epsgen/epsgen.env` и CLI-обёртку в `/usr/local/bin/epsgen`. Приложение управляется через Docker Compose и команды `epsgen install`, `epsgen status`, `epsgen logs`, `epsgen down`, `epsgen backup_db`, `epsgen restore_db`, `epsgen update`, `epsgen snapshot`, `epsgen restore`, `epsgen regen-cert`, `epsgen purge`.
+
+Отдельный systemd unit `epsgen-updater.service` запускает привилегированную службу обновления. Она принимает только фиксированные команды через `/run/epsgen/updater.sock` с правами `0600`, проверяет подпись релиза и продолжает работу, пока приложение перезапускается. Socket монтируется только в контейнер backend.
 
 В compose поднимаются пять сервисов:
 
@@ -23,7 +25,7 @@ Eventra ставится на один хост из Debian-пакета: пак
 - **epsgen-script-runner** (`epsgen-script-runner`) - отдельный раннер Python-скриптов. Так же подключается к консоли по каналу связи с нодами и управляет одноразовыми контейнерами через Docker socket.
 - **frontend** (`epsgen-frontend`) - веб-интерфейс и единая HTTPS-точка входа.
 
-Установка пакета заодно заводит ежедневный бэкап базы в `/var/backups/epsgen` - см. [Эксплуатация](operations.md#ежедневный-бэкап-по-расписанию).
+Установка пакета заводит ежедневный дамп базы в `/var/backups/epsgen` и полный snapshot с семидневным хранением - см. [Эксплуатация](operations.md#ежедневный-бэкап-по-расписанию) и [Полные snapshot](operations.md#полные-snapshot-и-откат-версии).
 
 Веб-интерфейс и API работают с TLS. При стандартной установке CLI сам генерирует self-signed сертификат в `/etc/epsgen/certs` - один раз: при переустановке и обновлении пакета существующие `epsgen.crt` и `epsgen.key` сохраняются, перевыпуск делается вручную через `epsgen regen-cert`.
 
@@ -64,7 +66,7 @@ Debian-пакет объявляет зависимости:
 
 На диске будут храниться:
 
-- Docker-образы `epsgen:local`, `epsgen-generator:local`, `epsgen-script-runner:local`, `frontend:local`, PostgreSQL, Python-образы для скриптов;
+- версионные Docker-образы `epsgen:<version>`, `epsgen-generator:<version>`, `epsgen-script-runner:<version>`, `frontend:<version>` и сохранённые теги `*:snapshot-<id>`, PostgreSQL, Python-образы для скриптов;
 - volume PostgreSQL;
 - volume с кешами Python virtualenv для скриптов с `requirements.txt`;
 - временные контейнеры script runs.
@@ -140,13 +142,13 @@ EPSGEN_SYSTEM_ADMIN_USER=admin
 2. Поставьте пакет:
 
    ```bash
-   sudo dpkg -i epsgen_<version>_all.deb
+   sudo dpkg -i epsgen_<version>_amd64.deb
    ```
 
    `postinst` сам запустит `epsgen install`, если найдёт Docker и Docker Compose plugin. Чтобы сначала отредактировать настройки, отключите auto install:
 
    ```bash
-   sudo EPSGEN_AUTO_INSTALL=0 dpkg -i epsgen_<version>_all.deb
+   sudo EPSGEN_AUTO_INSTALL=0 dpkg -i epsgen_<version>_amd64.deb
    ```
 
    Если `epsgen install` внутри `postinst` упадёт (нет сети или доступа к реестру образов, не хватает прав, Docker без BuildKit), пакет всё равно останется установленным: `postinst` напечатает причину в stderr и не вернёт ошибку. Иначе dpkg оставил бы пакет в состоянии «наполовину настроен», и последующие `apt upgrade`, `apt install` и `dpkg --configure -a` упирались бы в него же. Устраните причину и повторите установку:
@@ -206,7 +208,7 @@ https://<host>/
 Обновление ставится поверх текущей установки той же командой:
 
 ```bash
-sudo dpkg -i epsgen_<version>_all.deb
+sudo dpkg -i epsgen_<version>_amd64.deb
 ```
 
 Что при этом происходит:
@@ -215,6 +217,24 @@ sudo dpkg -i epsgen_<version>_all.deb
 - Сертификат и ключ в `/etc/epsgen/certs` сохраняются. Установка перевыпускает их только если файлов нет; при обновлении браузеры и импортированный на клиентах сертификат остаются валидными.
 - Внутренний CA и приватные ключи в `/etc/epsgen/mtls` также сохраняются. Обновление не меняет идентичность платформы и уже установленных удалённых сервисов.
 - `/opt/epsgen` заменяется целиком, но пересобираются и перезапускаются только изменившиеся компоненты. Например, обновление одного интерфейса не прерывает генератор, раннер скриптов и базу. Если перезапускается сам сервис Eventra, он перед остановкой гасит нагрузку на всех генераторах: идущие задачи переходят в «остановлена», запуски попадают в историю, после обновления их запускают вручную, см. [Аренда](executors.md#аренда-генератор-без-платформы). Данные и ключ хранилища не затрагиваются.
+
+### Самообновление
+
+Eventra проверяет стабильные релизы каждые шесть часов и сохраняет уведомление всем активным пользователям с ролью `admin`. Запуск доступен только системному администратору в **Настройки → Обновление**; перед запуском нужно повторно ввести его пароль.
+
+Host updater скачивает `.deb`, manifest и подпись, проверяет Ed25519-подпись, SHA-256 и размер пакета. Затем создаёт полный snapshot, устанавливает пакет с отключённым auto install, запускает `epsgen install --maintenance` и проверяет PostgreSQL, backend, generator и script-runner. Frontend закрыт до успешного health-check. При ошибке установки или проверки выполняется автоматический возврат к pre-update snapshot.
+
+Для ручного запуска:
+
+```bash
+sudo epsgen update check
+sudo epsgen update apply v1.0.2
+sudo epsgen update status
+```
+
+Проверка подписи требует `EPSGEN_RELEASE_PUBLIC_KEY` в `/etc/epsgen/epsgen.env`; официальный CI вписывает его при сборке пакета. Для собственного pipeline создайте ключи `go run ./cmd/epsgen-release keygen`, сохраните `EPSGEN_RELEASE_SIGNING_KEY` в GitHub Secrets, а `EPSGEN_RELEASE_PUBLIC_KEY` — в repository variables. Закрытый ключ в репозиторий и релизные assets не попадает.
+
+`EPSGEN_UPDATE_FEED_URL` можно направить на совместимое с GitHub Releases API зеркало. HTTP для assets по умолчанию запрещён; для локальной отладки предусмотрен `EPSGEN_UPDATE_ALLOW_HTTP=1`.
 
 После перехода со сборки, где удалённые generator и script runner работали по HTTP, каждый установленный сервис нужно один раз обновить через «Управляемые хосты → Сервисы → Обновить». HTTP-фоллбэка нет: до доставки mTLS-конфига старый сервис будет показан недоступным.
 

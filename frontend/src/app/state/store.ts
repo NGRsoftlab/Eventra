@@ -15,6 +15,8 @@ import {
   getGeneratorJob,
   getGeneratorJobs,
   getMe,
+  getNotifications,
+  markNotificationRead,
   getOrchestrationStatus,
   getPlaceholders,
   getTemplate,
@@ -201,7 +203,7 @@ export function createAppStore() {
   const activeView = ref<ViewName>(initialView());
   const loading = ref(false);
   const error = ref("");
-  const toast = ref<{ message: string; kind: "info" | "success" | "error" } | null>(null);
+  const toast = ref<{ message: string; kind: "info" | "success" | "error"; notificationId?: number } | null>(null);
   const health = ref("unknown");
   const authChecked = ref(false);
   // Страница истории совпадает с серверной (domainchat.DefaultHistoryLimit):
@@ -605,6 +607,7 @@ export function createAppStore() {
       startRuntimeStream();
       syncMonitorStream();
       startNotificationStream();
+      void loadPersistentNotifications();
       startAdminStreams();
     }
   }
@@ -634,6 +637,7 @@ export function createAppStore() {
     startRuntimeStream();
     syncMonitorStream();
     startNotificationStream();
+    void loadPersistentNotifications();
     startAdminStreams();
     void refreshChatConversations();
     showToast(`Вход выполнен: ${response.user.username}`, "success");
@@ -948,7 +952,9 @@ export function createAppStore() {
   }
 
   function closeToast() {
+    const notificationId = toast.value?.notificationId;
     toast.value = null;
+    if (notificationId) void markNotificationRead(notificationId).catch(() => {});
     if (toastTimer) {
       window.clearTimeout(toastTimer);
       toastTimer = undefined;
@@ -1200,7 +1206,24 @@ export function createAppStore() {
     if (notification.type === "admin_broadcast") {
       const from = notification.from ? ` от ${notification.from}` : "";
       showToast(`Объявление${from}: ${notification.message}`, "info", 0);
+      return;
     }
+    if (notification.type === "update_available") {
+      if (toastTimer) {
+        window.clearTimeout(toastTimer);
+        toastTimer = undefined;
+      }
+      const title = notification.title ? `${notification.title}. ` : "";
+      toast.value = { message: `${title}${notification.message}`, kind: "info", notificationId: notification.id };
+    }
+  }
+
+  async function loadPersistentNotifications() {
+    try {
+      const response = await getNotifications(20);
+      const unread = response.items.filter((item) => !item.read_at);
+      if (unread.length > 0) handleNotification(unread[0]);
+    } catch {}
   }
 
   const chatUnreadTotal = computed(() =>
@@ -1973,6 +1996,7 @@ export function createAppStore() {
         startRuntimeStream();
         syncMonitorStream();
         startNotificationStream();
+        void loadPersistentNotifications();
         startAdminStreams();
         void refreshChatConversations();
       }

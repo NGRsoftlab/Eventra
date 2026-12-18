@@ -1,0 +1,19 @@
+[Unit]
+Description=Eventra privileged update service
+After=local-fs.target docker.service
+Wants=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=-/etc/epsgen/epsgen.env
+ExecStart=/usr/lib/epsgen/epsgen-updater --daemon
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=false
+ReadWritePaths=/etc/epsgen /opt/epsgen /var/lib/epsgen /var/cache/epsgen /var/backups/epsgen /run/epsgen
+
+[Install]
+WantedBy=multi-user.target

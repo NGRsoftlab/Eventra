@@ -19,6 +19,13 @@ summary: Переменные установки и сервисов Eventra с�
 | `EPSGEN_AUTO_INSTALL` | `1` | `0` - `dpkg -i` только распакует пакет, `epsgen install` придётся запустить руками |
 | `EPSGEN_BUILD_STATE` | `/etc/epsgen/build.state` | файл с отпечатками исходников: по нему `install` решает, какие образы пересобирать |
 | `EPSGEN_REBUILD` | `0` | `1` - собрать все образы, не глядя на отпечатки; то же делает `epsgen install --rebuild` |
+| `EPSGEN_RELEASE` | содержимое `/opt/epsgen/VERSION` | версионный тег локальных образов; CLI подставляет автоматически |
+| `EPSGEN_UPDATE_FEED_URL` | GitHub Releases репозитория | GitHub-совместимый API списка релизов |
+| `EPSGEN_UPDATE_CHECK_INTERVAL` | `6h` | интервал фоновой проверки обновлений |
+| `EPSGEN_RELEASE_PUBLIC_KEY` | вписывается release pipeline | 32-байтовый Ed25519 public key в hex для проверки подписи |
+| `EPSGEN_UPDATE_ALLOW_HTTP` | `0` | `1` разрешает HTTP assets для локальной отладки; для эксплуатации оставьте выключенным |
+| `EPSGEN_UPDATER_SOCKET` | `/run/epsgen/updater.sock` | Unix socket host updater |
+| `EPSGEN_SNAPSHOT_DIR` | `/var/backups/epsgen/snapshots` | каталог полных snapshot |
 | `EPSGEN_FRONTEND_BIND` | `0.0.0.0:443` | адрес и порт, на которых публикуется веб-интерфейс |
 | `EPSGEN_BIND` | `127.0.0.1:8080` | адрес и порт API Eventra |
 | `POSTGRES_DB` | `epsgen` | имя базы |

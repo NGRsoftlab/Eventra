@@ -12,6 +12,13 @@ COMPOSE_FILE="${EPSGEN_COMPOSE_FILE:-docker-compose.installer.yml}"
 COMPOSE="docker compose --env-file $ENV_FILE -f $APP_HOME/$COMPOSE_FILE"
 BUILD_STATE_FILE="${EPSGEN_BUILD_STATE:-/etc/epsgen/build.state}"
 GENERATOR_GID=10001
+EPSGEN_RELEASE="$(cat "$APP_HOME/VERSION" 2>/dev/null || printf 'local')"
+export EPSGEN_RELEASE
+
+if [ -f /usr/lib/epsgen/update.sh ]; then
+  # shellcheck disable=SC1091
+  . /usr/lib/epsgen/update.sh
+fi
 
 # Sources that end up inside each image. Everything else in the tree - the SQL
 # schema, deploy scripts - is mounted or applied at runtime and never baked in.
@@ -42,11 +49,22 @@ Commands:
                   Restore the database from a backup_db dump. Stops the backend
                   for the restore, replaces the current data and brings back the
                   services that were running. On any error nothing is changed.
+  update check [VERSION]
+                  Check the signed release feed, optionally for a specific version.
+  update apply [-y] [VERSION]
+                  Verify, snapshot and install the latest or selected release.
+  update status   Show the state of the last host update operation.
+  snapshot create [--reason REASON]
+                  Back up the database, installation, secrets, state and images.
+  snapshot list   List full installation snapshots.
+  snapshot verify ID
+                  Verify snapshot checksums and its database dump.
+  restore [-y] ID Restore the full installation snapshot through the host updater.
   purge [-y]      Stop everything and remove containers, images, volumes,
                   certificates, the scheduled backup job, /opt/epsgen and
                   /etc/epsgen. Dumps in /var/backups/epsgen and the binary
-                  itself are kept; use `dpkg --purge epsgen` to also remove
-                  the package.
+                  itself are kept; full snapshots are kept too. Use
+                  `dpkg --purge epsgen` to also remove the package.
 EOF
 }
 
@@ -166,7 +184,7 @@ state_key_exists() {
   fi
   docker run --rm --user 0:0 --entrypoint sh \
     -v "$volume:/state:ro" \
-    epsgen:local \
+    epsgen:$EPSGEN_RELEASE \
     -c '[ -s /state/secret.key ]' >/dev/null 2>&1
 }
 
@@ -303,13 +321,13 @@ build_service() {
 build_images() {
   # Intentionally unquoted: the source lists are space-separated paths.
   # shellcheck disable=SC2086
-  build_service epsgen-generator epsgen-generator:local $BACKEND_SOURCES
+  build_service epsgen-generator "epsgen-generator:$EPSGEN_RELEASE" $BACKEND_SOURCES
   # shellcheck disable=SC2086
-  build_service epsgen-script-runner epsgen-script-runner:local $BACKEND_SOURCES
+  build_service epsgen-script-runner "epsgen-script-runner:$EPSGEN_RELEASE" $BACKEND_SOURCES
   # shellcheck disable=SC2086
-  build_service epsgen epsgen:local $BACKEND_SOURCES
+  build_service epsgen "epsgen:$EPSGEN_RELEASE" $BACKEND_SOURCES
   # shellcheck disable=SC2086
-  build_service frontend frontend:local $FRONTEND_SOURCES
+  build_service frontend "frontend:$EPSGEN_RELEASE" $FRONTEND_SOURCES
 }
 
 wait_postgres() {
@@ -356,7 +374,7 @@ generate_tls_assets() {
     --user 0:0 \
     --entrypoint openssl \
     -v "$cert_dir:/certs" \
-    epsgen:local \
+    epsgen:$EPSGEN_RELEASE \
     req -x509 -newkey rsa:2048 -sha256 -nodes -days "${EPSGEN_TLS_DAYS:-825}" \
     -keyout "/certs/$(basename "$key_file")" \
     -out "/certs/$(basename "$cert_file")" \
@@ -427,17 +445,17 @@ generate_mtls_identity() {
   csr_name="$cert_name.csr"
   ext_name="$cert_name.ext"
   if [ ! -s "$key_file" ]; then
-    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:$EPSGEN_RELEASE \
       genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:2048 -out "/mtls/$key_name"
   fi
-  docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+  docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:$EPSGEN_RELEASE \
     req -new -key "/mtls/$key_name" -out "/mtls/$csr_name" -subj "/CN=$common_name"
   printf '%s\n' \
     'basicConstraints=critical,CA:FALSE' \
     'keyUsage=critical,digitalSignature,keyEncipherment' \
     "extendedKeyUsage=$usage" \
     "subjectAltName=$san" > "$mtls_dir/$ext_name"
-  docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+  docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:$EPSGEN_RELEASE \
     x509 -req -sha256 -days "${EPSGEN_MTLS_DAYS:-825}" \
     -in "/mtls/$csr_name" -CA "/mtls/$(basename "$ca_file")" \
     -CAkey "/mtls/$(basename "$ca_key_file")" -CAserial /mtls/ca.srl -CAcreateserial \
@@ -477,11 +495,11 @@ generate_mtls_assets() {
   fi
   if [ ! -s "$ca_key_file" ]; then
     echo "Generating internal mTLS CA..."
-    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:$EPSGEN_RELEASE \
       genpkey -algorithm RSA -pkeyopt rsa_keygen_bits:3072 -out "/mtls/$(basename "$ca_key_file")"
   fi
   if [ ! -s "$ca_file" ]; then
-    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:local \
+    docker run --rm --user 0:0 --entrypoint openssl -v "$mtls_dir:/mtls" epsgen:$EPSGEN_RELEASE \
       req -x509 -new -sha256 -days "${EPSGEN_MTLS_CA_DAYS:-3650}" \
       -key "/mtls/$(basename "$ca_key_file")" -out "/mtls/$(basename "$ca_file")" \
       -subj '/CN=epsgen internal service CA' \
@@ -578,12 +596,17 @@ cmd="${1:-}"
 case "$cmd" in
   install)
     require_docker
+    maintenance=0
     shift || true
     while [ "$#" -gt 0 ]; do
       case "$1" in
         --rebuild)
           EPSGEN_REBUILD=1
           export EPSGEN_REBUILD
+          shift
+          ;;
+        --maintenance)
+          maintenance=1
           shift
           ;;
         *)
@@ -602,7 +625,10 @@ case "$cmd" in
     compose up -d postgres
     init_db
     compose up -d epsgen-generator epsgen-script-runner
-    compose up -d epsgen frontend
+    compose up -d epsgen
+    if [ "$maintenance" != "1" ]; then
+      compose up -d frontend
+    fi
     compose ps
     print_access_url
     ;;
@@ -773,6 +799,85 @@ case "$cmd" in
     fi
     echo "Restored ${POSTGRES_DB:-epsgen} from $src"
     ;;
+  update)
+    require_root
+    shift || true
+    subcommand="${1:-status}"
+    case "$subcommand" in
+      health)
+        shift || true
+        update_health "${1:-}"
+        ;;
+      finish)
+        update_finish
+        ;;
+      status)
+        EPSGEN_UPDATER_SOCKET="$UPDATER_SOCKET" "$UPDATER_BIN" --client status
+        ;;
+      check)
+        shift || true
+        EPSGEN_UPDATER_SOCKET="$UPDATER_SOCKET" "$UPDATER_BIN" --client check "${1:-}"
+        ;;
+      apply)
+        shift || true
+        yes_flag=""
+        version=""
+        while [ "$#" -gt 0 ]; do
+          case "$1" in
+            -y|--yes) yes_flag=1 ;;
+            -*) echo "update apply: unknown option $1" >&2; exit 2 ;;
+            *) version="$1" ;;
+          esac
+          shift
+        done
+        if [ -z "$yes_flag" ]; then
+          answer="$(prompt_bool "Install ${version:-the latest release}? A full snapshot will be created first." "false")"
+          if [ "$answer" != "true" ]; then
+            echo "Aborted."
+            exit 0
+          fi
+        fi
+        EPSGEN_UPDATER_SOCKET="$UPDATER_SOCKET" "$UPDATER_BIN" --client apply "$version"
+        ;;
+      *) echo "update: unknown command $subcommand" >&2; exit 2 ;;
+    esac
+    ;;
+  snapshot)
+    shift || true
+    subcommand="${1:-list}"
+    shift || true
+    case "$subcommand" in
+      create) snapshot_create "$@" ;;
+      list) snapshot_list "$@" ;;
+      verify) snapshot_verify "${1:-}" ;;
+      prune-daily) snapshot_prune_daily "${1:-7}" ;;
+      restore-internal) snapshot_restore_internal "$@" ;;
+      *) echo "snapshot: unknown command $subcommand" >&2; exit 2 ;;
+    esac
+    ;;
+  restore)
+    require_root
+    shift || true
+    yes_flag=""
+    snapshot_id=""
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -y|--yes) yes_flag=1 ;;
+        -*) echo "restore: unknown option $1" >&2; exit 2 ;;
+        *) snapshot_id="$1" ;;
+      esac
+      shift
+    done
+    snapshot_valid_id "$snapshot_id" || exit 2
+    if [ -z "$yes_flag" ]; then
+      answer="$(prompt_bool "Restore the full installation from $snapshot_id? A safety snapshot will be created." "false")"
+      if [ "$answer" != "true" ]; then
+        echo "Aborted."
+        exit 0
+      fi
+    fi
+    EPSGEN_UPDATER_SOCKET="$UPDATER_SOCKET" "$UPDATER_BIN" --client restore "$snapshot_id"
+    ;;
   purge)
     shift || true
     yes_flag=""
@@ -800,6 +905,10 @@ case "$cmd" in
       fi
     fi
 
+    if command -v systemctl >/dev/null 2>&1; then
+      systemctl disable --now epsgen-updater.service >/dev/null 2>&1 || true
+    fi
+
     if command -v docker >/dev/null 2>&1; then
       if docker compose version >/dev/null 2>&1 && [ -f "$APP_HOME/$COMPOSE_FILE" ]; then
         echo "Stopping compose services and removing local images and volumes..."
@@ -808,7 +917,13 @@ case "$cmd" in
 
       echo "Removing leftover volumes and images..."
       docker volume rm epsgen_postgres-data epsgen_frontend-node-modules >/dev/null 2>&1 || true
-      docker image rm epsgen:local epsgen-generator:local epsgen-script-runner:local frontend:local >/dev/null 2>&1 || true
+      for image_name in epsgen epsgen-generator epsgen-script-runner frontend; do
+        image_ids="$(docker image ls --quiet "$image_name" 2>/dev/null | sort -u)"
+        if [ -n "$image_ids" ]; then
+          # shellcheck disable=SC2086
+          docker image rm $image_ids >/dev/null 2>&1 || true
+        fi
+      done
     fi
 
     echo "Removing /opt/epsgen and /etc/epsgen..."
@@ -817,9 +932,9 @@ case "$cmd" in
 
     # Without the compose stack the daily job has nothing to dump. Existing
     # dumps in /var/backups/epsgen are data and stay untouched.
-    if [ -f /etc/cron.d/epsgen-backup ]; then
-      echo "Removing the scheduled backup job..."
-      rm -f /etc/cron.d/epsgen-backup
+    if [ -f /etc/cron.d/epsgen-backup ] || [ -f /etc/cron.d/epsgen-snapshot ]; then
+      echo "Removing the scheduled backup jobs..."
+      rm -f /etc/cron.d/epsgen-backup /etc/cron.d/epsgen-snapshot
     fi
 
     echo "Purge complete. Dumps in /var/backups/epsgen were kept."

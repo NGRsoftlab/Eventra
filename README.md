@@ -75,7 +75,7 @@ flowchart LR
 Для установки нужны Linux x86_64, Docker Engine 20.10+ и Docker Compose plugin. Практический минимум для небольшого стенда - 2 CPU, 4 GB RAM и 20 GB свободного диска.
 
 ```bash
-sudo dpkg -i epsgen_<version>_all.deb
+sudo dpkg -i epsgen_<version>_amd64.deb
 ```
 
 `postinst` автоматически запускает `epsgen install`: создаёт ключи и сертификаты, генерирует пароль PostgreSQL, собирает изменившиеся образы и поднимает сервисы. Если автоматическая установка не завершилась, устраните указанную причину и повторите `sudo epsgen install`.

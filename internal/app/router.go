@@ -18,6 +18,7 @@ func (a *App) routes() http.Handler {
 	a.correlation.Register(mux)
 	a.runtime.Register(mux)
 	a.notifications.Register(mux)
+	a.updates.Register(mux)
 	a.system.Register(mux)
 	a.httpClient.Register(mux)
 	a.ssh.Register(mux)

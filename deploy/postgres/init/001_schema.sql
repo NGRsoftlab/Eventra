@@ -485,6 +485,33 @@ CREATE TABLE IF NOT EXISTS platform_settings (
     updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
+CREATE TABLE IF NOT EXISTS user_notifications (
+    id BIGSERIAL PRIMARY KEY,
+    recipient_user_id BIGINT NOT NULL REFERENCES app_users(id) ON DELETE CASCADE,
+    type TEXT NOT NULL,
+    title TEXT NOT NULL,
+    message TEXT NOT NULL,
+    data JSONB NOT NULL DEFAULT '{}'::jsonb,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    read_at TIMESTAMPTZ
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS user_notifications_release_dedup_idx
+    ON user_notifications (recipient_user_id, type, (data->>'version'))
+    WHERE type = 'update_available';
+CREATE INDEX IF NOT EXISTS user_notifications_recipient_idx
+    ON user_notifications (recipient_user_id, id DESC);
+CREATE INDEX IF NOT EXISTS user_notifications_unread_idx
+    ON user_notifications (recipient_user_id) WHERE read_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS platform_update_state (
+    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+INSERT INTO platform_update_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
+
 CREATE TABLE IF NOT EXISTS ldap_settings (
     id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     enabled BOOLEAN NOT NULL DEFAULT false,

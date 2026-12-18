@@ -2,7 +2,7 @@
 title: Команды Eventra
 group: Справочник
 order: 410
-summary: CLI на хосте инсталляции: install, status, logs, down, regen-cert, backup_db, restore_db, purge.
+summary: CLI на хосте инсталляции: install, update, snapshot, restore, status, logs, backup и purge.
 ---
 
 Пакет кладёт обёртку в `/usr/local/bin/epsgen`. Она читает `/etc/epsgen/epsgen.env` и работает через `docker compose` с файлом `$EPSGEN_HOME/$EPSGEN_COMPOSE_FILE`. Systemd unit'а нет: жизненным циклом управляют эти команды.
@@ -22,6 +22,13 @@ epsgen <команда>
 | `regen-cert` | перевыпускает self-signed сертификат по текущему `EPSGEN_TLS_SAN` и перезапускает сервис Eventra и frontend |
 | `backup_db [-o ФАЙЛ\|КАТАЛОГ]` | снимает дамп базы в сжатый custom-формат `pg_dump` |
 | `restore_db [-y] ФАЙЛ` | восстанавливает базу из такого дампа, временно останавливая зависящие от неё сервисы |
+| `update check [ВЕРСИЯ]` | получает последний или выбранный стабильный релиз через host updater |
+| `update apply [-y] [ВЕРСИЯ]` | проверяет подпись, создаёт полный snapshot и устанавливает релиз |
+| `update status` | показывает сохранённое состояние последней операции обновления/отката |
+| `snapshot create [--reason ПРИЧИНА]` | сохраняет базу, пакетные файлы, конфигурацию, state и образы |
+| `snapshot list` | перечисляет полные snapshot и их размер |
+| `snapshot verify ID` | проверяет SHA-256 файлов и читаемость дампа |
+| `restore [-y] ID` | через host updater восстанавливает всю установку из snapshot |
 | `purge [-y]` | останавливает всё и удаляет контейнеры, локальные образы, тома, сертификаты, задание бэкапа, `/opt/epsgen` и `/etc/epsgen` |
 | `help` | краткая справка (то же, что запуск без аргументов) |
 
@@ -78,6 +85,30 @@ sudo epsgen restore_db -y /root/epsgen.dump
 
 Без `-y` команда спрашивает подтверждение; в неинтерактивном запуске (cron, CI) без `-y` она откажется работать. Ключ шифрования в дамп не входит: если восстанавливаете на другой хост, положите туда `EPSGEN_SECRET_KEY` из старого `/etc/epsgen/epsgen.env`, иначе часть полей не прочитается, см. [Шифрование](encryption.md).
 
+## update
+
+```bash
+sudo epsgen update check
+sudo epsgen update check v1.0.2
+sudo epsgen update apply v1.0.2
+sudo epsgen update status
+```
+
+`apply` сначала скачивает manifest и подпись, затем пакет. Без корректной Ed25519-подписи и совпадающего SHA-256 установка не начинается. До распаковки создаётся полный snapshot. Во время health-check frontend остановлен; при сбое запускается автоматический откат. Без `-y` команда спрашивает подтверждение.
+
+Команды обращаются к `/usr/lib/epsgen/epsgen-updater` через `/run/epsgen/updater.sock`. Служба работает от root и не принимает произвольные команды или пути. Её состояние и журнал находятся в `/var/lib/epsgen/update/status.json` и `operation.log`.
+
+## snapshot и restore
+
+```bash
+sudo epsgen snapshot create
+sudo epsgen snapshot list
+sudo epsgen snapshot verify SNAPSHOT_ID
+sudo epsgen restore SNAPSHOT_ID
+```
+
+Полный snapshot содержит базу, дерево `/opt/epsgen`, `/etc/epsgen`, CLI, state и сохранённые Docker-образы. Он включает секреты и доступен только root. `restore` создаёт защитный snapshot, восстанавливает дамп в чистую временную базу и запускает прежние версионные образы. `snapshot prune-daily [ДНЕЙ]` удаляет только ежедневные snapshot старше заданного срока (по умолчанию семь дней) и вызывается из cron. Подробнее — [Эксплуатация](operations.md#полные-snapshot-и-откат-версии).
+
 ## purge
 
 ```bash
@@ -85,7 +116,7 @@ sudo epsgen purge
 sudo epsgen purge -y
 ```
 
-Удаляет **всё**, включая том с базой, сертификаты и задание cron `/etc/cron.d/epsgen-backup`. Без `-y` спрашивает подтверждение. Уцелевают две вещи: снятые дампы в `/var/backups/epsgen` и сам бинарь `/usr/local/bin/epsgen` - удалить пакет целиком можно через `dpkg --purge epsgen`.
+Удаляет **всё**, включая том с базой, сертификаты и задание cron `/etc/cron.d/epsgen-backup`. Без `-y` спрашивает подтверждение. Дампы и полные snapshot в `/var/backups/epsgen`, а также CLI `/usr/local/bin/epsgen` сохраняются - удалить пакет целиком можно через `dpkg --purge epsgen`.
 
 Перед purge снимите дамп: восстановить данные после него нечем.
 
@@ -94,9 +125,9 @@ sudo epsgen purge -y
 Если нужен доступ к сервисам напрямую, CLI - это тонкая обёртка над compose, и то же самое делается вручную:
 
 ```bash
-sudo docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml up -d
+sudo env EPSGEN_RELEASE="$(cat /opt/epsgen/VERSION)" docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml up -d
 ```
 
 ```bash
-sudo docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml down
+sudo env EPSGEN_RELEASE="$(cat /opt/epsgen/VERSION)" docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml down
 ```

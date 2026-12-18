@@ -15,6 +15,7 @@ import (
 	"epsgen/internal/domain"
 	"epsgen/internal/domain/audit"
 	"epsgen/internal/domain/identity"
+	domainnotification "epsgen/internal/domain/notification"
 	"epsgen/internal/safego"
 )
 
@@ -53,18 +54,24 @@ type presenceSnapshot struct {
 	UpdatedAt string  `json:"updated_at"`
 }
 
+type PersistentService interface {
+	List(ctx context.Context, recipientID int64, limit int) (domainnotification.List, error)
+	MarkRead(ctx context.Context, recipientID, id int64) (domainnotification.Notification, error)
+}
+
 type Handler struct {
 	hub            *realtime.Hub
 	audit          audit.Recorder
+	persistent     PersistentService
 	originPatterns []string
 	presence       *realtime.Feed
 }
 
-func NewHandler(hub *realtime.Hub, recorder audit.Recorder, originPatterns []string) *Handler {
+func NewHandler(hub *realtime.Hub, persistent PersistentService, recorder audit.Recorder, originPatterns []string) *Handler {
 	if recorder == nil {
 		recorder = audit.NoopRecorder{}
 	}
-	handler := &Handler{hub: hub, audit: recorder, originPatterns: originPatterns}
+	handler := &Handler{hub: hub, persistent: persistent, audit: recorder, originPatterns: originPatterns}
 	handler.presence = realtime.NewFeed("presence", func(context.Context) (any, error) {
 		return presenceSnapshot{
 			Online:    hub.OnlineIDs(),
@@ -79,9 +86,50 @@ func (h *Handler) Feeds() []*realtime.Feed {
 }
 
 func (h *Handler) Register(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/notifications", h.list)
+	mux.HandleFunc("POST /api/notifications/{id}/read", h.markRead)
 	mux.HandleFunc("GET /api/notifications/stream", h.stream)
 	mux.HandleFunc("GET /api/presence/stream", h.presenceStream)
 	mux.HandleFunc("POST /api/users/broadcast", h.broadcast)
+}
+
+// @Summary List persistent notifications for the current user
+// @Tags notifications
+// @Produce json
+// @Param limit query int false "Page size (default 50, max 200)"
+// @Success 200 {object} domainnotification.List
+// @Failure 503 {object} httpx.ErrorResponse
+// @Router /api/notifications [get]
+func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
+	user, _ := identity.UserFrom(r.Context())
+	items, err := h.persistent.List(r.Context(), user.ID, httpx.QueryInt(r, "limit", domainnotification.DefaultLimit))
+	if err != nil {
+		httpx.Write(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, items)
+}
+
+// @Summary Mark a persistent notification as read
+// @Tags notifications
+// @Produce json
+// @Param id path int true "Notification ID"
+// @Success 200 {object} domainnotification.Notification
+// @Failure 404 {object} httpx.ErrorResponse
+// @Router /api/notifications/{id}/read [post]
+func (h *Handler) markRead(w http.ResponseWriter, r *http.Request) {
+	user, _ := identity.UserFrom(r.Context())
+	id, err := httpx.PathInt64(r, "id")
+	if err != nil {
+		httpx.Write(w, err)
+		return
+	}
+	item, err := h.persistent.MarkRead(r.Context(), user.ID, id)
+	if err != nil {
+		httpx.Write(w, err)
+		return
+	}
+	httpx.WriteJSON(w, http.StatusOK, item)
 }
 
 // @Summary Stream personal notifications over WebSocket

@@ -206,6 +206,24 @@ func (s *Service) Create(ctx context.Context, username string, password string, 
 	return s.member(created), nil
 }
 
+func (s *Service) ConfirmPassword(ctx context.Context, password string) error {
+	user, ok := identity.UserFrom(ctx)
+	if !ok {
+		return domain.ErrUnauthorized
+	}
+	account, err := s.repo.ByUsername(ctx, user.Username)
+	if err != nil {
+		return err
+	}
+	if account.External() {
+		return domainauth.ErrExternalPassword
+	}
+	if password == "" || !s.hasher.Compare(account.PasswordHash, password) {
+		return domainauth.ErrInvalidCurrentPassword
+	}
+	return nil
+}
+
 func (s *Service) ChangeOwnPassword(ctx context.Context, token string, currentPassword string, newPassword string) (domainauth.Member, error) {
 	user, ok := identity.UserFrom(ctx)
 	if !ok {

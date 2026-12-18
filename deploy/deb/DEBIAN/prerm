@@ -2,6 +2,9 @@
 set -eu
 
 if [ "${1:-}" = "remove" ] || [ "${1:-}" = "deconfigure" ]; then
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl disable --now epsgen-updater.service || true
+  fi
   if [ -x /usr/local/bin/epsgen ] && command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     /usr/local/bin/epsgen down || true
   fi

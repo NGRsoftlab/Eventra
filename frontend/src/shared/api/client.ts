@@ -6,6 +6,8 @@ export * from "./audit";
 export * from "./health";
 export * from "./orchestration";
 export * from "./settings";
+export * from "./notifications";
+export * from "./updates";
 export * from "./ldap";
 export * from "./placeholders";
 export * from "./templates";

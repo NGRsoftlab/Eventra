@@ -37,6 +37,7 @@ import (
 	sshhttp "epsgen/internal/adapter/http/ssh"
 	systemhttp "epsgen/internal/adapter/http/system"
 	templatehttp "epsgen/internal/adapter/http/template"
+	updatehttp "epsgen/internal/adapter/http/update"
 	ldapadapter "epsgen/internal/adapter/ldap"
 	"epsgen/internal/adapter/memory/sessions"
 	apitokenpg "epsgen/internal/adapter/postgres/apitoken"
@@ -48,6 +49,7 @@ import (
 	httpclientpg "epsgen/internal/adapter/postgres/httpclient"
 	ldappg "epsgen/internal/adapter/postgres/ldap"
 	loadjobpg "epsgen/internal/adapter/postgres/loadjob"
+	notificationpg "epsgen/internal/adapter/postgres/notification"
 	"epsgen/internal/adapter/postgres/pgdb"
 	placeholderpg "epsgen/internal/adapter/postgres/placeholder"
 	remotehostpg "epsgen/internal/adapter/postgres/remotehost"
@@ -56,6 +58,7 @@ import (
 	snakepg "epsgen/internal/adapter/postgres/snake"
 	sshpg "epsgen/internal/adapter/postgres/ssh"
 	templatepg "epsgen/internal/adapter/postgres/template"
+	updatepg "epsgen/internal/adapter/postgres/update"
 	userspg "epsgen/internal/adapter/postgres/users"
 	"epsgen/internal/adapter/realtime"
 	"epsgen/internal/adapter/runner"
@@ -75,6 +78,7 @@ import (
 	domainssh "epsgen/internal/domain/ssh"
 	"epsgen/internal/executor"
 	"epsgen/internal/gitlab"
+	"epsgen/internal/hostupdate"
 	"epsgen/internal/orchestrator"
 	"epsgen/internal/playbook"
 	"epsgen/internal/safego"
@@ -92,6 +96,7 @@ import (
 	httpclientuc "epsgen/internal/usecase/httpclient"
 	ldapuc "epsgen/internal/usecase/ldap"
 	loadjobuc "epsgen/internal/usecase/loadjob"
+	notificationuc "epsgen/internal/usecase/notification"
 	placeholderuc "epsgen/internal/usecase/placeholder"
 	remotehostuc "epsgen/internal/usecase/remotehost"
 	scriptuc "epsgen/internal/usecase/script"
@@ -99,6 +104,7 @@ import (
 	snakeuc "epsgen/internal/usecase/snake"
 	sshuc "epsgen/internal/usecase/ssh"
 	templateuc "epsgen/internal/usecase/template"
+	updateuc "epsgen/internal/usecase/update"
 )
 
 const restoreStepTimeout = 5 * time.Second
@@ -176,28 +182,31 @@ type App struct {
 	scripts      *scripthttp.Handler
 	scriptSvc    *scriptuc.Service
 
-	generation     generationRuntime
-	loadjobs       *loadjobhttp.Handler
-	loadjobSvc     *loadjobuc.Service
-	correlation    *correlationhttp.Handler
-	correlationSvc *correlationuc.Service
-	runtime        *runtimehttp.Handler
-	notifications  *notificationhttp.Handler
-	system         *systemhttp.Handler
-	httpClient     *httpclienthttp.Handler
-	httpClientSvc  *httpclientuc.Service
-	ssh            *sshhttp.Handler
-	sshSessions    *sshadapter.Sessions
-	gitlab         *gitlabhttp.Handler
-	gitlabSvc      *gitlabuc.Service
-	executors      *remotehosthttp.Handler
-	executorSvc    *remotehostuc.Service
-	executorPool   *runtimeadapter.Pool
-	uplink         *uplinkserver.Server
-	settings       *settingshttp.Handler
-	settingsSvc    *settingsuc.Service
-	ldap           *ldaphttp.Handler
-	ldapSvc        *ldapuc.Service
+	generation      generationRuntime
+	loadjobs        *loadjobhttp.Handler
+	loadjobSvc      *loadjobuc.Service
+	correlation     *correlationhttp.Handler
+	correlationSvc  *correlationuc.Service
+	runtime         *runtimehttp.Handler
+	notifications   *notificationhttp.Handler
+	notificationSvc *notificationuc.Service
+	updates         *updatehttp.Handler
+	updateSvc       *updateuc.Service
+	system          *systemhttp.Handler
+	httpClient      *httpclienthttp.Handler
+	httpClientSvc   *httpclientuc.Service
+	ssh             *sshhttp.Handler
+	sshSessions     *sshadapter.Sessions
+	gitlab          *gitlabhttp.Handler
+	gitlabSvc       *gitlabuc.Service
+	executors       *remotehosthttp.Handler
+	executorSvc     *remotehostuc.Service
+	executorPool    *runtimeadapter.Pool
+	uplink          *uplinkserver.Server
+	settings        *settingshttp.Handler
+	settingsSvc     *settingsuc.Service
+	ldap            *ldaphttp.Handler
+	ldapSvc         *ldapuc.Service
 }
 
 func New(ctx context.Context) (*App, error) {
@@ -328,7 +337,21 @@ func New(ctx context.Context) (*App, error) {
 	app.correlation = correlationhttp.NewHandler(app.correlationSvc, originPatterns)
 	app.correlationSvc.OnChange(app.correlation.Kick)
 	app.runtime = runtimehttp.NewHandler(app.loadjobSvc, auditRepo, originPatterns)
-	app.notifications = notificationhttp.NewHandler(app.hub, auditRepo, originPatterns)
+	app.notificationSvc = notificationuc.New(notificationpg.NewRepository(app.db), app.hub)
+	app.notifications = notificationhttp.NewHandler(app.hub, app.notificationSvc, auditRepo, originPatterns)
+	app.updateSvc = updateuc.New(
+		updatepg.NewRepository(app.db),
+		hostupdate.NewClient(cfg.API.Update.UpdaterSocket),
+		app.notificationSvc,
+		authService,
+		auditRepo,
+		updateuc.Options{
+			CurrentVersion: epsgen.Version,
+			FeedURL:        cfg.API.Update.FeedURL,
+			CheckInterval:  cfg.API.Update.CheckInterval,
+		},
+	)
+	app.updates = updatehttp.NewHandler(app.updateSvc)
 
 	scriptPool := runner.NewScriptPool()
 	app.scriptSvc = scriptuc.New(
@@ -570,6 +593,7 @@ func (a *App) StartBackgroundTasks(ctx context.Context) {
 		feed.SetBaseContext(ctx)
 	}
 	a.generation.StartTelemetry(ctx)
+	a.updateSvc.Start(ctx)
 	if a.uplink != nil {
 		if err := a.uplink.Start(ctx, a.cfg.Uplink.BindAddr); err != nil {
 			log.Printf("epsgen: WARNING %v", err)

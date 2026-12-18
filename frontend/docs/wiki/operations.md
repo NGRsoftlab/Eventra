@@ -60,13 +60,13 @@ EPSGEN_ACCESS_LOG_PROBES=0
 Перезапуск вручную через compose:
 
 ```bash
-sudo docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml up -d
+sudo env EPSGEN_RELEASE="$(cat /opt/epsgen/VERSION)" docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml up -d
 ```
 
 Остановить сервисы без удаления данных:
 
 ```bash
-sudo docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml down
+sudo env EPSGEN_RELEASE="$(cat /opt/epsgen/VERSION)" docker compose --env-file /etc/epsgen/epsgen.env -f /opt/epsgen/docker-compose.installer.yml down
 ```
 
 ## Backup базы
@@ -121,6 +121,33 @@ sudo epsgen restore_db /var/backups/epsgen/epsgen-20260902-033000.dump
 
 Восстановить дамп можно и вручную, обычным `pg_restore` в целевую базу, - тогда сами остановите приложение или убедитесь, что никто не пишет в базу.
 
+## Полные snapshot и откат версии
+
+Команды `snapshot` сохраняют согласованный комплект для отката всей установки:
+
+```bash
+sudo epsgen snapshot create
+sudo epsgen snapshot list
+sudo epsgen snapshot verify SNAPSHOT_ID
+sudo epsgen restore SNAPSHOT_ID
+```
+
+В `/var/backups/epsgen/snapshots/<id>` попадают дамп PostgreSQL, `/opt/epsgen`, `/etc/epsgen`, CLI и его update-сценарий, настройки пакета, содержимое `epsgen-state` и манифест Docker-образов. Образы дополнительно сохраняются под тегами `*:snapshot-<id>`. Вложения чата входят в state, если используется стандартный каталог. Права каталога — `0700`: snapshot содержит `EPSGEN_SECRET_KEY`, пароль PostgreSQL и приватные mTLS-ключи.
+
+Создание проверяет читаемость дампа и записывает SHA-256 всех файлов. Неизменившиеся файлы state, включая вложения чата, связываются с предыдущим snapshot через hard links и занимают место только один раз; новые и изменившиеся файлы сохраняются отдельно. Удаление старого snapshot безопасно: общий файл исчезает с диска только после удаления последнего snapshot, который на него ссылается. Перед обновлением snapshot создаётся автоматически; хранятся последние три автоматических pre-update комплекта. Ручные и pre-restore snapshot этой очисткой не удаляются.
+
+Полный snapshot также создаётся ежедневно в **03:40** заданием `/etc/cron.d/epsgen-snapshot`, через десять минут после отдельного дампа БД:
+
+```text
+40 3 * * * root umask 077; epsgen snapshot create --reason daily >/dev/null && epsgen snapshot prune-daily >/dev/null
+```
+
+Ежедневные snapshot живут семь дней, как дампы БД. Для их создания Docker Compose-стенд и PostgreSQL должны работать. Очистка удаляет только записи `daily` и их snapshot-теги Docker; ручные, pre-update и pre-restore она не трогает. Файл задания можно изменить или удалить: пакет не перезаписывает существующий файл при обновлении. При удалении Eventra задание убирается, сами snapshot остаются.
+
+`epsgen restore` запускает откат через host updater, предварительно создаёт защитный snapshot текущего состояния и запрашивает подтверждение. Дамп восстанавливается в чистую временную базу, проверяется и только затем подменяет рабочую. Затем возвращаются старые пакет, конфигурация, state и версионные образы. После health-check старая рабочая база удаляется, а её содержимое остаётся в защитном snapshot.
+
+Те же действия доступны системному администратору в **Настройки → Обновление → Восстановление**. Список показывает все доступные snapshot с датой, версией, происхождением и размером; перед запуском выбирается конкретная запись и повторно вводится пароль системного администратора. После успешного запуска новой версии откат выполняется только вручную: он намеренно возвращает данные на момент выбранного snapshot.
+
 ## Удаление
 
 Остановить сервисы при удалении пакета:
@@ -141,9 +168,9 @@ sudo epsgen purge
 sudo epsgen purge -y
 ```
 
-Полный purge удаляет том с базой PostgreSQL. Перед ним сделайте backup, если данные нужны: снятые ранее дампы в `/var/backups/epsgen` purge не трогает, но свежего среди них не будет.
+Полный purge удаляет том с базой PostgreSQL. Перед ним сделайте backup, если данные нужны: снятые ранее дампы и полные snapshot в `/var/backups/epsgen` purge не трогает, но свежего среди них не будет.
 
-Удаление пакета (`dpkg -r`) и purge убирают и `/etc/cron.d/epsgen-backup` - иначе задание каждую ночь падало бы на отсутствующей команде.
+Удаление пакета (`dpkg -r`) и purge убирают `/etc/cron.d/epsgen-backup` и `/etc/cron.d/epsgen-snapshot` - иначе задания каждую ночь падали бы на отсутствующей команде.
 
 ## Что проверить после установки
 

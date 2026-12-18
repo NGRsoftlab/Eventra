@@ -67,6 +67,18 @@ func TestAllowPathPlacementIsForAdminsOnly(t *testing.T) {
 	}
 }
 
+func TestUpdatePathsHaveSeparateAdminAndSystemAdminScopes(t *testing.T) {
+	if !AllowPath([]string{RoleAdmin}, "/api/updates") || AllowPath([]string{RoleOperator}, "/api/updates") {
+		t.Fatal("release status must be available to admins only")
+	}
+	if SystemAdminOnlyPath("/api/updates") {
+		t.Fatal("release status does not require the system account")
+	}
+	if !SystemAdminOnlyPath("/api/settings/update/apply") || AllowPath([]string{RoleAdmin}, "/api/settings/update/apply") {
+		t.Fatal("update apply must pass the system administrator check")
+	}
+}
+
 func TestMCPIsOpenToEveryRoleAndBearerOnly(t *testing.T) {
 	for _, role := range []string{RoleAdmin, RoleOperator, RolePostman, RoleScript, RoleSSH, RoleGitLab} {
 		if !AllowPath([]string{role}, "/api/mcp") {

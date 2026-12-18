@@ -4251,11 +4251,6 @@ const docTemplate = `{
         },
         "/api/mcp": {
             "get": {
-                "security": [
-                    {
-                        "BearerAuth": []
-                    }
-                ],
                 "description": "The server answers every request inline and never opens a standalone SSE stream, as the Streamable HTTP transport allows.",
                 "tags": [
                     "mcp"
@@ -4265,14 +4260,14 @@ const docTemplate = `{
                     "405": {
                         "description": "Method Not Allowed"
                     }
-                }
-            },
-            "post": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "post": {
                 "description": "JSON-RPC 2.0 messages of the Model Context Protocol: initialize, ping, tools/list, tools/call. Requests get a single application/json response, notifications and responses get 202. Authorization: Bearer access token from the profile page, cookies are not accepted here.",
                 "consumes": [
                     "application/json"
@@ -4323,14 +4318,14 @@ const docTemplate = `{
                             "$ref": "#/definitions/mcp.RPCResponse"
                         }
                     }
-                }
-            },
-            "delete": {
+                },
                 "security": [
                     {
                         "BearerAuth": []
                     }
-                ],
+                ]
+            },
+            "delete": {
                 "description": "The server is stateless and issues no Mcp-Session-Id, so there is no session to terminate.",
                 "tags": [
                     "mcp"
@@ -4339,6 +4334,44 @@ const docTemplate = `{
                 "responses": {
                     "405": {
                         "description": "Method Not Allowed"
+                    }
+                },
+                "security": [
+                    {
+                        "BearerAuth": []
+                    }
+                ]
+            }
+        },
+        "/api/notifications": {
+            "get": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notifications"
+                ],
+                "summary": "List persistent notifications for the current user",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Page size (default 50, max 200)",
+                        "name": "limit",
+                        "in": "query"
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/notification.List"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
                     }
                 }
             }
@@ -4359,6 +4392,40 @@ const docTemplate = `{
                     },
                     "401": {
                         "description": "Unauthorized",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/notifications/{id}/read": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "notifications"
+                ],
+                "summary": "Mark a persistent notification as read",
+                "parameters": [
+                    {
+                        "type": "integer",
+                        "description": "Notification ID",
+                        "name": "id",
+                        "in": "path",
+                        "required": true
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/notification.Notification"
+                        }
+                    },
+                    "404": {
+                        "description": "Not Found",
                         "schema": {
                             "$ref": "#/definitions/httpx.ErrorResponse"
                         }
@@ -6145,6 +6212,136 @@ const docTemplate = `{
                 }
             }
         },
+        "/api/settings/update/apply": {
+            "post": {
+                "description": "System administrator only. Requires the current password. The host verifies the signed package and creates a full snapshot before installation.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "updates"
+                ],
+                "summary": "Start a platform update",
+                "parameters": [
+                    {
+                        "description": "Current system administrator password",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/update.confirmRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/hostupdate.Status"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    },
+                    "409": {
+                        "description": "Conflict",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/settings/update/restore": {
+            "post": {
+                "description": "System administrator only. Requires the current password and a snapshot created by epsgen snapshot.",
+                "consumes": [
+                    "application/json"
+                ],
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "updates"
+                ],
+                "summary": "Restore a full platform snapshot",
+                "parameters": [
+                    {
+                        "description": "Snapshot and current password",
+                        "name": "payload",
+                        "in": "body",
+                        "required": true,
+                        "schema": {
+                            "$ref": "#/definitions/update.restoreRequest"
+                        }
+                    }
+                ],
+                "responses": {
+                    "202": {
+                        "description": "Accepted",
+                        "schema": {
+                            "$ref": "#/definitions/hostupdate.Status"
+                        }
+                    },
+                    "400": {
+                        "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/settings/update/snapshots": {
+            "get": {
+                "description": "System administrator only. Returns snapshot id, version, reason, creation date and logical size.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "updates"
+                ],
+                "summary": "List full installation snapshots",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/update.snapshotListResponse"
+                        }
+                    },
+                    "503": {
+                        "description": "Service Unavailable",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
         "/api/ssh/hosts": {
             "get": {
                 "description": "Passwords are stored encrypted and are never returned.",
@@ -7450,6 +7647,63 @@ const docTemplate = `{
                     },
                     "400": {
                         "description": "Bad Request",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/updates": {
+            "get": {
+                "description": "Shows the current and available releases plus the persisted host updater operation. Admin role required.",
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "updates"
+                ],
+                "summary": "Read platform update status",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/update.Status"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    }
+                }
+            }
+        },
+        "/api/updates/check": {
+            "post": {
+                "produces": [
+                    "application/json"
+                ],
+                "tags": [
+                    "updates"
+                ],
+                "summary": "Check the release feed now",
+                "responses": {
+                    "200": {
+                        "description": "OK",
+                        "schema": {
+                            "$ref": "#/definitions/update.CheckState"
+                        }
+                    },
+                    "403": {
+                        "description": "Forbidden",
+                        "schema": {
+                            "$ref": "#/definitions/httpx.ErrorResponse"
+                        }
+                    },
+                    "502": {
+                        "description": "Bad Gateway",
                         "schema": {
                             "$ref": "#/definitions/httpx.ErrorResponse"
                         }
@@ -9144,6 +9398,151 @@ const docTemplate = `{
                 }
             }
         },
+        "epsgen_internal_adapter_http_httpclient.DraftSlot": {
+            "type": "object",
+            "properties": {
+                "payload": {
+                    "type": "object"
+                },
+                "slot_key": {
+                    "type": "string"
+                }
+            }
+        },
+        "epsgen_internal_adapter_http_httpclient.ExchangeResult": {
+            "type": "object",
+            "properties": {
+                "body": {
+                    "type": "string"
+                },
+                "body_bytes": {
+                    "type": "integer"
+                },
+                "body_encoding": {
+                    "type": "string"
+                },
+                "body_truncated": {
+                    "type": "boolean"
+                },
+                "connection_reused": {
+                    "type": "boolean"
+                },
+                "content_length": {
+                    "type": "integer"
+                },
+                "content_type": {
+                    "type": "string"
+                },
+                "headers": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/httpclient.Header"
+                    }
+                },
+                "proto": {
+                    "type": "string"
+                },
+                "redirects": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/httpclient.Redirect"
+                    }
+                },
+                "remote_addr": {
+                    "type": "string"
+                },
+                "status": {
+                    "type": "integer"
+                },
+                "status_text": {
+                    "type": "string"
+                },
+                "timings": {
+                    "$ref": "#/definitions/httpclient.Timings"
+                },
+                "tls": {
+                    "$ref": "#/definitions/httpclient.TLSInfo"
+                }
+            }
+        },
+        "epsgen_internal_adapter_http_httpclient.ShareTarget": {
+            "type": "object",
+            "properties": {
+                "id": {
+                    "type": "integer"
+                },
+                "username": {
+                    "type": "string"
+                }
+            }
+        },
+        "epsgen_internal_adapter_http_loadjob.RunView": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "delta": {
+                    "$ref": "#/definitions/loadjob.RunDeltaView"
+                },
+                "dropped": {
+                    "type": "integer"
+                },
+                "errors": {
+                    "type": "integer"
+                },
+                "generated": {
+                    "type": "integer"
+                },
+                "hosts": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    }
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "load_job_id": {
+                    "type": "integer"
+                },
+                "planned_rate": {
+                    "type": "number"
+                },
+                "runtime_job_id": {
+                    "type": "string"
+                },
+                "sent": {
+                    "type": "integer"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "stopped_at": {
+                    "type": "string"
+                },
+                "verdict": {
+                    "type": "object"
+                }
+            }
+        },
+        "epsgen_internal_adapter_http_script.EnvironmentVariable": {
+            "type": "object",
+            "properties": {
+                "enabled": {
+                    "type": "boolean"
+                },
+                "name": {
+                    "type": "string"
+                },
+                "value": {
+                    "type": "string"
+                }
+            }
+        },
         "executor.Config": {
             "type": "object",
             "properties": {
@@ -9870,13 +10269,97 @@ const docTemplate = `{
                 }
             }
         },
+        "hostupdate.Release": {
+            "type": "object",
+            "properties": {
+                "manifest_url": {
+                    "type": "string"
+                },
+                "notes": {
+                    "type": "string"
+                },
+                "package_url": {
+                    "type": "string"
+                },
+                "page_url": {
+                    "type": "string"
+                },
+                "published_at": {
+                    "type": "string"
+                },
+                "signature_url": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "hostupdate.Snapshot": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "id": {
+                    "type": "string"
+                },
+                "reason": {
+                    "type": "string"
+                },
+                "size": {
+                    "type": "integer"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
+        "hostupdate.Status": {
+            "type": "object",
+            "properties": {
+                "error": {
+                    "type": "string"
+                },
+                "finished_at": {
+                    "type": "string"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "operation": {
+                    "type": "string"
+                },
+                "rolled_back": {
+                    "type": "boolean"
+                },
+                "snapshot_id": {
+                    "type": "string"
+                },
+                "started_at": {
+                    "type": "string"
+                },
+                "state": {
+                    "type": "string"
+                },
+                "updated_at": {
+                    "type": "string"
+                },
+                "version": {
+                    "type": "string"
+                }
+            }
+        },
         "httpclient.DraftsPayload": {
             "type": "object",
             "properties": {
                 "slots": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_adapter_http_httpclient.DraftSlot"
+                        "$ref": "#/definitions/epsgen_internal_adapter_http_httpclient.DraftSlot"
                     }
                 },
                 "workspace": {
@@ -9890,7 +10373,7 @@ const docTemplate = `{
                 "slots": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_adapter_http_httpclient.DraftSlot"
+                        "$ref": "#/definitions/epsgen_internal_adapter_http_httpclient.DraftSlot"
                     }
                 },
                 "undecryptable": {
@@ -9948,7 +10431,7 @@ const docTemplate = `{
                     "type": "boolean"
                 },
                 "response": {
-                    "$ref": "#/definitions/internal_adapter_http_httpclient.ExchangeResult"
+                    "$ref": "#/definitions/epsgen_internal_adapter_http_httpclient.ExchangeResult"
                 },
                 "sent": {
                     "$ref": "#/definitions/httpclient.ExchangeSent"
@@ -10134,7 +10617,7 @@ const docTemplate = `{
                 "items": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_adapter_http_httpclient.ShareTarget"
+                        "$ref": "#/definitions/epsgen_internal_adapter_http_httpclient.ShareTarget"
                     }
                 }
             }
@@ -10229,151 +10712,6 @@ const docTemplate = `{
             "type": "object",
             "properties": {
                 "status": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_adapter_http_httpclient.DraftSlot": {
-            "type": "object",
-            "properties": {
-                "payload": {
-                    "type": "object"
-                },
-                "slot_key": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_adapter_http_httpclient.ExchangeResult": {
-            "type": "object",
-            "properties": {
-                "body": {
-                    "type": "string"
-                },
-                "body_bytes": {
-                    "type": "integer"
-                },
-                "body_encoding": {
-                    "type": "string"
-                },
-                "body_truncated": {
-                    "type": "boolean"
-                },
-                "connection_reused": {
-                    "type": "boolean"
-                },
-                "content_length": {
-                    "type": "integer"
-                },
-                "content_type": {
-                    "type": "string"
-                },
-                "headers": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/httpclient.Header"
-                    }
-                },
-                "proto": {
-                    "type": "string"
-                },
-                "redirects": {
-                    "type": "array",
-                    "items": {
-                        "$ref": "#/definitions/httpclient.Redirect"
-                    }
-                },
-                "remote_addr": {
-                    "type": "string"
-                },
-                "status": {
-                    "type": "integer"
-                },
-                "status_text": {
-                    "type": "string"
-                },
-                "timings": {
-                    "$ref": "#/definitions/httpclient.Timings"
-                },
-                "tls": {
-                    "$ref": "#/definitions/httpclient.TLSInfo"
-                }
-            }
-        },
-        "internal_adapter_http_httpclient.ShareTarget": {
-            "type": "object",
-            "properties": {
-                "id": {
-                    "type": "integer"
-                },
-                "username": {
-                    "type": "string"
-                }
-            }
-        },
-        "internal_adapter_http_loadjob.RunView": {
-            "type": "object",
-            "properties": {
-                "created_at": {
-                    "type": "string"
-                },
-                "delta": {
-                    "$ref": "#/definitions/loadjob.RunDeltaView"
-                },
-                "dropped": {
-                    "type": "integer"
-                },
-                "errors": {
-                    "type": "integer"
-                },
-                "generated": {
-                    "type": "integer"
-                },
-                "hosts": {
-                    "type": "array",
-                    "items": {
-                        "type": "string"
-                    }
-                },
-                "id": {
-                    "type": "integer"
-                },
-                "last_error": {
-                    "type": "string"
-                },
-                "load_job_id": {
-                    "type": "integer"
-                },
-                "planned_rate": {
-                    "type": "number"
-                },
-                "runtime_job_id": {
-                    "type": "string"
-                },
-                "sent": {
-                    "type": "integer"
-                },
-                "started_at": {
-                    "type": "string"
-                },
-                "stopped_at": {
-                    "type": "string"
-                },
-                "verdict": {
-                    "type": "object"
-                }
-            }
-        },
-        "internal_adapter_http_script.EnvironmentVariable": {
-            "type": "object",
-            "properties": {
-                "enabled": {
-                    "type": "boolean"
-                },
-                "name": {
-                    "type": "string"
-                },
-                "value": {
                     "type": "string"
                 }
             }
@@ -11149,7 +11487,7 @@ const docTemplate = `{
                 "items": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_adapter_http_loadjob.RunView"
+                        "$ref": "#/definitions/epsgen_internal_adapter_http_loadjob.RunView"
                     }
                 }
             }
@@ -11406,6 +11744,47 @@ const docTemplate = `{
                 },
                 "users": {
                     "type": "integer"
+                }
+            }
+        },
+        "notification.List": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/notification.Notification"
+                    }
+                },
+                "unread": {
+                    "type": "integer"
+                }
+            }
+        },
+        "notification.Notification": {
+            "type": "object",
+            "properties": {
+                "created_at": {
+                    "type": "string"
+                },
+                "data": {
+                    "type": "object",
+                    "additionalProperties": {}
+                },
+                "id": {
+                    "type": "integer"
+                },
+                "message": {
+                    "type": "string"
+                },
+                "read_at": {
+                    "type": "string"
+                },
+                "title": {
+                    "type": "string"
+                },
+                "type": {
+                    "type": "string"
                 }
             }
         },
@@ -12180,7 +12559,7 @@ const docTemplate = `{
                 "environment": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_adapter_http_script.EnvironmentVariable"
+                        "$ref": "#/definitions/epsgen_internal_adapter_http_script.EnvironmentVariable"
                     }
                 },
                 "files": {
@@ -12324,7 +12703,7 @@ const docTemplate = `{
                 "environment": {
                     "type": "array",
                     "items": {
-                        "$ref": "#/definitions/internal_adapter_http_script.EnvironmentVariable"
+                        "$ref": "#/definitions/epsgen_internal_adapter_http_script.EnvironmentVariable"
                     }
                 },
                 "files": {
@@ -12501,6 +12880,21 @@ const docTemplate = `{
                 }
             }
         },
+        "snake.Direction": {
+            "type": "string",
+            "enum": [
+                "up",
+                "down",
+                "left",
+                "right"
+            ],
+            "x-enum-varnames": [
+                "Up",
+                "Down",
+                "Left",
+                "Right"
+            ]
+        },
         "snake.LeaderView": {
             "type": "object",
             "properties": {
@@ -12521,6 +12915,17 @@ const docTemplate = `{
                 }
             }
         },
+        "snake.MoveRequest": {
+            "type": "object",
+            "properties": {
+                "direction": {
+                    "$ref": "#/definitions/snake.Direction"
+                },
+                "tick": {
+                    "type": "integer"
+                }
+            }
+        },
         "snake.SessionResponse": {
             "type": "object",
             "properties": {
@@ -12533,7 +12938,21 @@ const docTemplate = `{
             }
         },
         "snake.SubmitRequest": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+                "moves": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/snake.MoveRequest"
+                    }
+                },
+                "session_id": {
+                    "type": "string"
+                },
+                "ticks": {
+                    "type": "integer"
+                }
+            }
         },
         "ssh.ChmodRequest": {
             "type": "object",
@@ -13153,6 +13572,79 @@ const docTemplate = `{
                 },
                 "updated_at": {
                     "type": "string"
+                }
+            }
+        },
+        "update.CheckState": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "$ref": "#/definitions/hostupdate.Release"
+                },
+                "current_version": {
+                    "type": "string"
+                },
+                "last_checked_at": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                }
+            }
+        },
+        "update.Status": {
+            "type": "object",
+            "properties": {
+                "available": {
+                    "$ref": "#/definitions/hostupdate.Release"
+                },
+                "current_version": {
+                    "type": "string"
+                },
+                "last_checked_at": {
+                    "type": "string"
+                },
+                "last_error": {
+                    "type": "string"
+                },
+                "operation": {
+                    "$ref": "#/definitions/hostupdate.Status"
+                },
+                "updater_available": {
+                    "type": "boolean"
+                },
+                "updater_error": {
+                    "type": "string"
+                }
+            }
+        },
+        "update.confirmRequest": {
+            "type": "object",
+            "properties": {
+                "password": {
+                    "type": "string"
+                }
+            }
+        },
+        "update.restoreRequest": {
+            "type": "object",
+            "properties": {
+                "password": {
+                    "type": "string"
+                },
+                "snapshot_id": {
+                    "type": "string"
+                }
+            }
+        },
+        "update.snapshotListResponse": {
+            "type": "object",
+            "properties": {
+                "items": {
+                    "type": "array",
+                    "items": {
+                        "$ref": "#/definitions/hostupdate.Snapshot"
+                    }
                 }
             }
         }
