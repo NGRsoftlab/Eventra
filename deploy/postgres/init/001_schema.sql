@@ -504,14 +504,6 @@ CREATE INDEX IF NOT EXISTS user_notifications_recipient_idx
 CREATE INDEX IF NOT EXISTS user_notifications_unread_idx
     ON user_notifications (recipient_user_id) WHERE read_at IS NULL;
 
-CREATE TABLE IF NOT EXISTS platform_update_state (
-    id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-    payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-    updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-
-INSERT INTO platform_update_state (id) VALUES (1) ON CONFLICT (id) DO NOTHING;
-
 CREATE TABLE IF NOT EXISTS ldap_settings (
     id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     enabled BOOLEAN NOT NULL DEFAULT false,

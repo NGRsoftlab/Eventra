@@ -21,6 +21,7 @@ import {
   getPlaceholders,
   getTemplate,
   getTemplates,
+  getUpdateStatus,
   getUsers,
   login,
   logout,
@@ -88,6 +89,7 @@ import type {
   TemplateKind,
   TemplateRecord,
   TemplateSummaryRecord,
+  UpdateStatus,
   UserRole,
   UserSource,
 } from "../../shared/api/types";
@@ -155,6 +157,7 @@ export type RuntimeSample = {
 
 const RUNTIME_SERIES_LIMIT = 900;
 const RUNTIME_SERIES_INTERVAL = 1000;
+const UPDATE_STATUS_INTERVAL = 3_600_000;
 
 type ConfirmState = {
   open: boolean;
@@ -217,6 +220,7 @@ export function createAppStore() {
   const users = ref<AuthUser[]>([]);
   const onlineUserIds = ref<Set<number>>(new Set());
   const placementAlerts = ref<PlacementAlerts | null>(null);
+  const updateStatus = ref<UpdateStatus | null>(null);
   const chatUsers = ref<ChatUser[]>([]);
   const chatConversations = ref<ChatConversation[]>([]);
   const chatMessages = ref<ChatMessage[]>([]);
@@ -308,6 +312,7 @@ export function createAppStore() {
   let notificationStream: LiveFeed | undefined;
   let presenceStream: LiveFeed | undefined;
   let placementAlertsStream: LiveFeed | undefined;
+  let updateStatusTimer: number | undefined;
   let toastTimer: number | undefined;
 
   const generatorForm = reactive({
@@ -1209,6 +1214,7 @@ export function createAppStore() {
       return;
     }
     if (notification.type === "update_available") {
+      void refreshUpdateStatus().catch(() => {});
       if (toastTimer) {
         window.clearTimeout(toastTimer);
         toastTimer = undefined;
@@ -1221,7 +1227,7 @@ export function createAppStore() {
   async function loadPersistentNotifications() {
     try {
       const response = await getNotifications(20);
-      const unread = response.items.filter((item) => !item.read_at);
+      const unread = response.items.filter((item) => !item.read_at && item.type !== "update_available");
       if (unread.length > 0) handleNotification(unread[0]);
     } catch {}
   }
@@ -1587,14 +1593,38 @@ export function createAppStore() {
     placementAlerts.value = null;
   }
 
+  async function refreshUpdateStatus() {
+    if (!isAdmin.value) {
+      updateStatus.value = null;
+      return;
+    }
+    updateStatus.value = await getUpdateStatus();
+  }
+
+  function startUpdateStatusPolling() {
+    if (updateStatusTimer !== undefined || !isAdmin.value) return;
+    void refreshUpdateStatus().catch(() => {});
+    updateStatusTimer = window.setInterval(() => {
+      void refreshUpdateStatus().catch(() => {});
+    }, UPDATE_STATUS_INTERVAL);
+  }
+
+  function stopUpdateStatusPolling() {
+    if (updateStatusTimer !== undefined) window.clearInterval(updateStatusTimer);
+    updateStatusTimer = undefined;
+    updateStatus.value = null;
+  }
+
   function startAdminStreams() {
     startPresenceStream();
     startPlacementAlertsStream();
+    startUpdateStatusPolling();
   }
 
   function stopAdminStreams() {
     stopPresenceStream();
     stopPlacementAlertsStream();
+    stopUpdateStatusPolling();
   }
 
   function isUserOnline(user: AuthUser) {
@@ -2120,6 +2150,7 @@ export function createAppStore() {
     runConfirmed,
     refreshAll,
     refreshRuntime,
+    refreshUpdateStatus,
     checkAuth,
     retryBackendCheck,
     submitLogin,
@@ -2151,6 +2182,7 @@ export function createAppStore() {
     chatUploadProgress,
     chatUnreadTotal,
     placementAlerts,
+    updateStatus,
     chatActivePartner,
     chatRoster,
     enterChat,

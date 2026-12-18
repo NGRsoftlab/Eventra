@@ -58,7 +58,6 @@ import (
 	snakepg "epsgen/internal/adapter/postgres/snake"
 	sshpg "epsgen/internal/adapter/postgres/ssh"
 	templatepg "epsgen/internal/adapter/postgres/template"
-	updatepg "epsgen/internal/adapter/postgres/update"
 	userspg "epsgen/internal/adapter/postgres/users"
 	"epsgen/internal/adapter/realtime"
 	"epsgen/internal/adapter/runner"
@@ -340,7 +339,6 @@ func New(ctx context.Context) (*App, error) {
 	app.notificationSvc = notificationuc.New(notificationpg.NewRepository(app.db), app.hub)
 	app.notifications = notificationhttp.NewHandler(app.hub, app.notificationSvc, auditRepo, originPatterns)
 	app.updateSvc = updateuc.New(
-		updatepg.NewRepository(app.db),
 		hostupdate.NewClient(cfg.API.Update.UpdaterSocket),
 		app.notificationSvc,
 		authService,

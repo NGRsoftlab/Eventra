@@ -451,7 +451,7 @@ func Default() *Config {
 			Update: UpdateConfig{
 				FeedURL:       "https://api.github.com/repos/NGRsoftlab/Eventra/releases",
 				UpdaterSocket: "/run/epsgen/updater.sock",
-				CheckInterval: 6 * time.Hour,
+				CheckInterval: 1 * time.Hour,
 			},
 		},
 	}
@@ -488,7 +488,7 @@ func (c *Config) Validate() error {
 		c.API.Update.UpdaterSocket = "/run/epsgen/updater.sock"
 	}
 	if c.API.Update.CheckInterval <= 0 {
-		c.API.Update.CheckInterval = 6 * time.Hour
+		c.API.Update.CheckInterval = time.Hour
 	}
 	if c.Generator.GOGC == 0 {
 		c.Generator.GOGC = DefaultGeneratorGOGC

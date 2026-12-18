@@ -31,7 +31,6 @@ type Options struct {
 }
 
 type Service struct {
-	repo      domainupdate.Repository
 	host      domainupdate.Host
 	notifier  Notifier
 	confirmer PasswordConfirmer
@@ -45,7 +44,7 @@ type Service struct {
 	operationKey string
 }
 
-func New(repo domainupdate.Repository, host domainupdate.Host, notifier Notifier, confirmer PasswordConfirmer, recorder audit.Recorder, options Options) *Service {
+func New(host domainupdate.Host, notifier Notifier, confirmer PasswordConfirmer, recorder audit.Recorder, options Options) *Service {
 	if recorder == nil {
 		recorder = audit.NoopRecorder{}
 	}
@@ -53,23 +52,19 @@ func New(repo domainupdate.Repository, host domainupdate.Host, notifier Notifier
 		options.FeedURL = hostupdate.DefaultFeedURL
 	}
 	if options.CheckInterval <= 0 {
-		options.CheckInterval = 6 * time.Hour
+		options.CheckInterval = time.Hour
 	}
 	if options.HTTPClient == nil {
 		options.HTTPClient = hostupdate.NewHTTPClient(30 * time.Second)
 	}
 	return &Service{
-		repo: repo, host: host, notifier: notifier, confirmer: confirmer, audit: recorder, options: options,
+		host: host, notifier: notifier, confirmer: confirmer, audit: recorder, options: options,
 		state: domainupdate.CheckState{CurrentVersion: hostupdate.NormalizeVersion(options.CurrentVersion)},
 	}
 }
 
 func (s *Service) Status(ctx context.Context) (domainupdate.Status, error) {
-	state, err := s.load(ctx)
-	if err != nil {
-		return domainupdate.Status{}, err
-	}
-	result := domainupdate.Status{CheckState: state, Operation: hostupdate.Status{State: "idle"}}
+	result := domainupdate.Status{CheckState: s.currentState(), Operation: hostupdate.Status{State: "idle"}}
 	if s.host == nil {
 		result.UpdaterError = "host updater is not configured"
 		return result, nil
@@ -96,21 +91,18 @@ func (s *Service) Check(ctx context.Context) (domainupdate.CheckState, error) {
 	if err != nil {
 		state.LastError = err.Error()
 		s.state = state
-		_ = s.save(ctx, state)
 		return state, domain.Wrap(err, domain.KindUpstream, "release_check_failed", "could not check for updates")
 	}
 	comparison, err := hostupdate.CompareVersions(release.Version, state.CurrentVersion)
 	if err != nil {
 		state.LastError = err.Error()
 		s.state = state
-		_ = s.save(ctx, state)
 		return state, domain.Invalid("invalid current or release version")
 	}
 	if comparison > 0 {
 		if release.PackageURL == "" || release.ManifestURL == "" || release.SignatureURL == "" {
 			state.LastError = "release " + release.Version + " does not contain a signed amd64 package"
 			s.state = state
-			_ = s.save(ctx, state)
 			return state, domain.New(domain.KindUpstream, "incomplete_release", state.LastError)
 		}
 		releaseCopy := release
@@ -119,9 +111,6 @@ func (s *Service) Check(ctx context.Context) (domainupdate.CheckState, error) {
 		state.Available = nil
 	}
 	s.state = state
-	if err := s.save(ctx, state); err != nil {
-		return state, err
-	}
 	if state.Available != nil && s.notifier != nil {
 		item := domainnotification.Notification{
 			Type:    domainnotification.TypeUpdateAvailable,
@@ -155,10 +144,7 @@ func (s *Service) Apply(ctx context.Context, password string) (hostupdate.Status
 		s.audit.RecordFailure(ctx, audit.Event{Action: "platform.update.apply", EntityType: "platform_update"}, err)
 		return hostupdate.Status{}, err
 	}
-	state, err := s.load(ctx)
-	if err != nil {
-		return hostupdate.Status{}, err
-	}
+	state := s.currentState()
 	if state.Available == nil {
 		return hostupdate.Status{}, domain.New(domain.KindConflict, "update_not_available", "no newer release is available")
 	}
@@ -264,30 +250,10 @@ func (s *Service) checkBackground(ctx context.Context) {
 	}
 }
 
-func (s *Service) load(ctx context.Context) (domainupdate.CheckState, error) {
+func (s *Service) currentState() domainupdate.CheckState {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.repo != nil {
-		state, err := s.repo.Load(ctx)
-		if err == nil {
-			state.CurrentVersion = hostupdate.NormalizeVersion(s.options.CurrentVersion)
-			s.state = state
-		} else if !errors.Is(err, domain.ErrUnavailable) {
-			return domainupdate.CheckState{}, err
-		}
-	}
-	return s.state, nil
-}
-
-func (s *Service) save(ctx context.Context, state domainupdate.CheckState) error {
-	if s.repo == nil {
-		return nil
-	}
-	err := s.repo.Save(ctx, state)
-	if errors.Is(err, domain.ErrUnavailable) {
-		return nil
-	}
-	return err
+	return s.state
 }
 
 func (s *Service) FeedURL() string {

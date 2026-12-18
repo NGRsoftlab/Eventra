@@ -16,13 +16,7 @@ import {
 import { useAppStore } from "../../app/state/store";
 import AppSelect from "../../shared/ui/AppSelect.vue";
 import { useContextRefresh } from "../../shared/ui/useContextRefresh";
-import {
-  applyUpdate,
-  checkUpdates,
-  getUpdateSnapshots,
-  getUpdateStatus,
-  restoreSnapshot,
-} from "../../shared/api/updates";
+import { applyUpdate, checkUpdates, getUpdateSnapshots, restoreSnapshot } from "../../shared/api/updates";
 import { formatBytes } from "../../app/state/lib/format";
 import type {
   LdapSettings,
@@ -31,7 +25,6 @@ import type {
   PlatformSettings,
   RetentionPolicy,
   UpdateSnapshot,
-  UpdateStatus,
 } from "../../shared/api/types";
 
 const {
@@ -40,6 +33,8 @@ const {
   loadPlatformSettings,
   savePlatformSettings,
   ldapSettings,
+  updateStatus,
+  refreshUpdateStatus,
   loadLdapSettings,
   saveLdapSettings,
   checkLdapSettings,
@@ -123,7 +118,6 @@ const ldapChecking = ref(false);
 const ldapPasswordStored = ref(false);
 const platformBaseline = ref("");
 const ldapBaseline = ref("");
-const updateStatus = ref<UpdateStatus | null>(null);
 const updateSnapshots = ref<UpdateSnapshot[]>([]);
 const selectedSnapshotID = ref("");
 const snapshotsError = ref("");
@@ -310,7 +304,7 @@ watch(ldapSettings, (settings) => {
 async function loadUpdateStatus(silent = false) {
   const wasRunning = updateRunning.value;
   try {
-    updateStatus.value = await getUpdateStatus();
+    await refreshUpdateStatus();
     if (updateRunning.value) ensureUpdatePolling();
     else {
       stopUpdatePolling();

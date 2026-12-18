@@ -7,21 +7,13 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"epsgen/internal/domain"
 	"epsgen/internal/domain/audit"
 	domainnotification "epsgen/internal/domain/notification"
-	domainupdate "epsgen/internal/domain/update"
 	"epsgen/internal/hostupdate"
 )
-
-type memoryRepo struct{ state domainupdate.CheckState }
-
-func (r *memoryRepo) Load(context.Context) (domainupdate.CheckState, error) { return r.state, nil }
-func (r *memoryRepo) Save(_ context.Context, state domainupdate.CheckState) error {
-	r.state = state
-	return nil
-}
 
 type fakeHost struct {
 	applyCalls int
@@ -56,7 +48,18 @@ type fakeConfirmer struct{ err error }
 
 func (c fakeConfirmer) ConfirmPassword(context.Context, string) error { return c.err }
 
-func TestCheckStoresAndNotifiesAboutNewerRelease(t *testing.T) {
+func TestDefaultCheckInterval(t *testing.T) {
+	service := New(nil, nil, nil, audit.NoopRecorder{}, Options{CurrentVersion: "1.1.2"})
+	if service.options.CheckInterval != time.Hour {
+		t.Fatalf("check interval = %s", service.options.CheckInterval)
+	}
+	state := service.currentState()
+	if state.CurrentVersion != "1.1.2" || state.Available != nil {
+		t.Fatalf("initial state = %+v", state)
+	}
+}
+
+func TestCheckKeepsAndNotifiesAboutNewerRelease(t *testing.T) {
 	releaseServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/latest" {
 			http.NotFound(w, r)
@@ -72,9 +75,8 @@ func TestCheckStoresAndNotifiesAboutNewerRelease(t *testing.T) {
 		})
 	}))
 	defer releaseServer.Close()
-	repo := &memoryRepo{}
 	notifier := &fakeNotifier{}
-	service := New(repo, &fakeHost{}, notifier, fakeConfirmer{}, audit.NoopRecorder{}, Options{
+	service := New(&fakeHost{}, notifier, fakeConfirmer{}, audit.NoopRecorder{}, Options{
 		CurrentVersion: "1.0.1", FeedURL: releaseServer.URL, HTTPClient: releaseServer.Client(),
 	})
 	state, err := service.Check(context.Background())
@@ -84,8 +86,12 @@ func TestCheckStoresAndNotifiesAboutNewerRelease(t *testing.T) {
 	if state.Available == nil || state.Available.Version != "1.0.2" {
 		t.Fatalf("available = %+v", state.Available)
 	}
-	if repo.state.Available == nil {
-		t.Fatal("state was not persisted")
+	status, err := service.Status(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status.Available == nil || status.Available.Version != "1.0.2" {
+		t.Fatalf("stored status = %+v", status.CheckState)
 	}
 	if len(notifier.items) != 1 || notifier.items[0].Data["version"] != "1.0.2" {
 		t.Fatalf("notifications = %+v", notifier.items)
@@ -93,18 +99,17 @@ func TestCheckStoresAndNotifiesAboutNewerRelease(t *testing.T) {
 }
 
 func TestApplyRequiresPasswordAndUsesDiscoveredRelease(t *testing.T) {
-	repo := &memoryRepo{state: domainupdate.CheckState{
-		CurrentVersion: "1.0.1", Available: &hostupdate.Release{Version: "1.0.2"},
-	}}
 	host := &fakeHost{}
-	service := New(repo, host, nil, fakeConfirmer{err: domain.ErrForbidden}, audit.NoopRecorder{}, Options{CurrentVersion: "1.0.1"})
+	service := New(host, nil, fakeConfirmer{err: domain.ErrForbidden}, audit.NoopRecorder{}, Options{CurrentVersion: "1.0.1"})
+	service.state.Available = &hostupdate.Release{Version: "1.0.2"}
 	if _, err := service.Apply(context.Background(), "wrong"); !errors.Is(err, domain.ErrForbidden) {
 		t.Fatalf("wrong password error = %v", err)
 	}
 	if host.applyCalls != 0 {
 		t.Fatal("host update started with rejected password")
 	}
-	service = New(repo, host, nil, fakeConfirmer{}, audit.NoopRecorder{}, Options{CurrentVersion: "1.0.1"})
+	service = New(host, nil, fakeConfirmer{}, audit.NoopRecorder{}, Options{CurrentVersion: "1.0.1"})
+	service.state.Available = &hostupdate.Release{Version: "1.0.2"}
 	status, err := service.Apply(context.Background(), "correct")
 	if err != nil {
 		t.Fatal(err)
@@ -119,7 +124,7 @@ func TestCheckIgnoresUnsignedReleaseThatIsAlreadyInstalled(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.0.1", "assets": []map[string]string{}})
 	}))
 	defer server.Close()
-	service := New(&memoryRepo{}, &fakeHost{}, nil, fakeConfirmer{}, audit.NoopRecorder{}, Options{
+	service := New(&fakeHost{}, nil, fakeConfirmer{}, audit.NoopRecorder{}, Options{
 		CurrentVersion: "1.0.1", FeedURL: server.URL, HTTPClient: server.Client(),
 	})
 	state, err := service.Check(context.Background())
@@ -136,7 +141,7 @@ func TestCheckRejectsUnsignedNewerRelease(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"tag_name": "v1.0.2", "assets": []map[string]string{}})
 	}))
 	defer server.Close()
-	service := New(&memoryRepo{}, &fakeHost{}, nil, fakeConfirmer{}, audit.NoopRecorder{}, Options{
+	service := New(&fakeHost{}, nil, fakeConfirmer{}, audit.NoopRecorder{}, Options{
 		CurrentVersion: "1.0.1", FeedURL: server.URL, HTTPClient: server.Client(),
 	})
 	_, err := service.Check(context.Background())
