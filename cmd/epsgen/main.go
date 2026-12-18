@@ -15,7 +15,7 @@ import (
 )
 
 // @title Epsgen Framework API
-// @version 1.0.0
+// @version 1.0.1
 // @description Epsgen API for managing load jobs and templates.
 // @BasePath /
 // @securityDefinitions.apikey BearerAuth
