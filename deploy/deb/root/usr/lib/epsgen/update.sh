@@ -260,6 +260,7 @@ snapshot_apply() {
   compose up -d postgres >/dev/null
   wait_postgres
   compose stop epsgen frontend epsgen-generator epsgen-script-runner >/dev/null 2>&1 || true
+  compose rm -f epsgen frontend epsgen-generator epsgen-script-runner >/dev/null
 
   staging_opt="/opt/.epsgen-restore-$id"
   staging_etc="/etc/.epsgen-restore-$id"

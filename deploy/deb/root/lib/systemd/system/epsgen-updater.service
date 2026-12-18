@@ -6,6 +6,7 @@ Wants=docker.service
 [Service]
 Type=simple
 EnvironmentFile=-/etc/epsgen/epsgen.env
+Environment=HOME=/var/lib/epsgen
 ExecStart=/usr/lib/epsgen/epsgen-updater --daemon
 Restart=on-failure
 RestartSec=3s
