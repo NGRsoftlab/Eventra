@@ -215,7 +215,7 @@ snapshot_verify() {
 snapshot_restore_internal() {
   require_root
   require_docker
-  id="$1"
+  requested_id="$1"
   shift || true
   safety=true
   while [ "$#" -gt 0 ]; do
@@ -225,8 +225,8 @@ snapshot_restore_internal() {
     esac
     shift
   done
-  snapshot_valid_id "$id" || return 2
-  snapshot_verify "$id" || return 1
+  snapshot_valid_id "$requested_id" || return 2
+  snapshot_verify "$requested_id" || return 1
   safety_id=""
   if [ "$safety" = "true" ]; then
     safety_file="$(mktemp)"
@@ -236,10 +236,10 @@ snapshot_restore_internal() {
     rm -f "$safety_file"
     [ -n "$safety_id" ] || { echo "restore: could not create a safety snapshot" >&2; return 1; }
   fi
-  if (set -e; snapshot_apply "$id"); then
+  if (set -e; snapshot_apply "$requested_id"); then
     return 0
   fi
-  echo "Restore of $id failed." >&2
+  echo "Restore of $requested_id failed." >&2
   if [ -n "$safety_id" ]; then
     echo "Restoring safety snapshot $safety_id..." >&2
     if (set -e; snapshot_apply "$safety_id"); then
